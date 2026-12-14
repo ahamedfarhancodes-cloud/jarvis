@@ -1,31 +1,24 @@
 """
-location.py - which city you're in, for the weather (and the news later).
+location.py - which city you're in, for the weather and the local news.
 
     "I'm in Chennai" / "set my location to Chennai"  -> set_location()
     "Where am I?"                                    -> where_am_i()
-    current_city()  -> (city, source), source is "you" or "internet"
+    current_city()  -> (city, source), source is "you", "settings" or "internet"
 
 A city you say out loud is saved in ~/Jarvis/state.json (see state.py) with today's date,
 and only counts for the rest of that day: after midnight Jarvis goes back to
-looking you up from your internet address (ipinfo.io). That lookup is
-remembered for 1 hour in ~/Jarvis/location.json so we don't ask every time.
+news.get_location(), which uses location_override from config.yaml if you set
+one, or else looks you up from your internet address (cached for 1 hour).
 """
 
-import json
 import re
-import time
 from datetime import date
-from pathlib import Path
 
-import requests
-
+from jarvis import news
 from jarvis.logger import get_logger
 from jarvis.state import read_state, write_state
 
 log = get_logger(__name__)
-
-CACHE_FILE = Path.home() / "Jarvis" / "location.json"
-CACHE_SECONDS = 3600
 
 # "I'm in a meeting" isn't a city. A city can't start with these words.
 NOT_A_CITY = {"a", "an", "the", "my", "your", "this", "that", "trouble", "bed", "class", "love"}
@@ -45,28 +38,14 @@ def _spoken_city_for_today():
     return None
 
 
-def _city_from_internet() -> str:
-    """Look the city up from your internet address, remembered for an hour."""
-    if CACHE_FILE.exists():
-        try:
-            cached = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
-            if time.time() - cached["saved_at"] < CACHE_SECONDS:
-                return cached["city"]
-        except (json.JSONDecodeError, KeyError):
-            pass   # damaged cache: just look it up again
-
-    city = requests.get("https://ipinfo.io/json", timeout=5).json()["city"]
-    CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    CACHE_FILE.write_text(json.dumps({"city": city, "saved_at": time.time()}), encoding="utf-8")
-    return city
-
-
 def current_city():
-    """Returns (city, source): source is "you" (said today) or "internet"."""
+    """Returns (city, source): source is "you" (said today), "settings" or "internet"."""
     city = _spoken_city_for_today()
     if city:
         return city, "you"
-    return _city_from_internet(), "internet"
+    # news.get_location() knows about location_override and the 1-hour cache.
+    source = "settings" if news.location_override() else "internet"
+    return news.get_location()["city"], source
 
 
 # ---------- the commands ----------
@@ -89,4 +68,6 @@ def where_am_i(title: str) -> str:
     city, source = current_city()
     if source == "you":
         return f"You're in {city}, {title}. You told me that today."
+    if source == "settings":
+        return f"You're in {city}, {title}, going by your settings."
     return f"You're in {city}, {title}, going by your internet connection."

@@ -5,6 +5,8 @@ speech.py - makes Jarvis talk.
     stop_speaking()   cut Jarvis off at once; safe to call from any thread
     is_speaking()     True while audio is playing
     play_chime()      a short two-note "I'm listening" sound, made with numpy
+    is_own_voice(text)  True if a transcript is just Jarvis's own words from the last
+                        10 seconds (the microphone picked up the speakers)
 
 How it works (two threads working together):
 
@@ -20,6 +22,7 @@ everything and stop_speaking() works the same for both voices.
 """
 
 import asyncio
+import difflib
 import queue
 import re
 import shutil
@@ -51,6 +54,14 @@ _mixer_ready = False
 
 # Put on the queue by the generator to say "no more sentences".
 _DONE = None
+
+# What Jarvis said recently, to spot the microphone hearing the speakers.
+# Each entry: [list of sentences, time it finished]; the time is None while
+# it's still being said.
+OWN_VOICE_SECONDS = 10
+OWN_VOICE_SIMILARITY = 0.8    # 0..1: how alike a transcript and a sentence must be
+_recent = []
+_recent_lock = threading.Lock()
 
 
 # ---------- small helpers ----------
@@ -159,6 +170,10 @@ def speak(text: str) -> None:
         return
 
     print(f"Jarvis: {text}")
+    said = [sentences, None]
+    with _recent_lock:
+        _forget_old_speech()
+        _recent.append(said)
     with _speak_lock:
         _stop_flag.clear()  # forget any old stop request
         folder = Path(tempfile.mkdtemp(prefix="jarvis_tts_"))
@@ -187,6 +202,7 @@ def speak(text: str) -> None:
             # because talking is exactly the thing that just failed.
             log.exception("speak() failed for text: %r", text)
         finally:
+            said[1] = time.monotonic()   # finished: remember it for OWN_VOICE_SECONDS more
             cancel.set()  # tell the generator to stop making more audio
             # If we were stopped, the generator may still be busy making a sentence
             # nobody will hear. Don't wait for it: a tiny helper thread waits, then
@@ -199,6 +215,38 @@ def _cleanup_later(worker, folder: Path) -> None:
     if worker is not None:
         worker.join()
     shutil.rmtree(folder, ignore_errors=True)
+
+
+def _forget_old_speech() -> None:
+    """Drop what finished more than OWN_VOICE_SECONDS ago. Call with _recent_lock held."""
+    now = time.monotonic()
+    _recent[:] = [r for r in _recent if r[1] is None or now - r[1] <= OWN_VOICE_SECONDS]
+
+
+def _simplify(text: str) -> str:
+    """'Reminder, sir: Build it!' -> 'reminder sir build it' (Whisper's punctuation differs)."""
+    return " ".join(re.findall(r"[a-z0-9']+", text.lower()))
+
+
+def is_own_voice(text: str) -> bool:
+    """
+    True if text closely matches something Jarvis said in the last 10 seconds
+    (or is saying now): one sentence, or the whole reply. A short command the user
+    repeats from a longer reply ("volume up" from "Try saying volume up, sir.")
+    isn't similar enough to count.
+    """
+    heard = _simplify(text)
+    if not heard:
+        return False
+    with _recent_lock:
+        _forget_old_speech()
+        recent = [list(sentences) for sentences, _finished in _recent]
+    for sentences in recent:
+        for candidate in sentences + [" ".join(sentences)]:
+            similarity = difflib.SequenceMatcher(None, heard, _simplify(candidate)).ratio()
+            if similarity >= OWN_VOICE_SIMILARITY:
+                return True
+    return False
 
 
 def stop_speaking() -> None:

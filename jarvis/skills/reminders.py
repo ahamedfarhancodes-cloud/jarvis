@@ -2,16 +2,21 @@
 reminders.py - timers ("set a timer for 20 minutes") and reminders
 ("remind me to call mom at 5 pm", "remind me in 10 minutes to stretch").
 
-    add_timer(text, title)      -> reply
-    add_reminder(text, title)   -> reply
-    start(title)                 start the background thread that announces due ones
-    stop()
+    add_timer(text, title)        -> reply
+    add_reminder(text, title)     -> reply
+    list_reminders(title)         "list my reminders"
+    cancel_reminder(about, title) "cancel the reminder about mom"
+    clear_reminders(title)        "clear all reminders"
+    take_next_due()               remove and return ONE due item (announcements.py says it)
+    take_missed(title)            at start-up: the ones that came due while Jarvis was off
 
 Every timer and reminder is saved in ~/Jarvis/reminders.json, so they survive
-a restart. Ones that came due while Jarvis was off are announced at start-up.
-When one is due, Jarvis shows a desktop notification (plyer) and says it.
+a restart. This file never speaks: announcements.py says due ones on the main
+thread when Jarvis is quiet, so a reminder can't talk over anything.
+A due item is removed from the file BEFORE it is said, so it's said only once.
 """
 
+import difflib
 import json
 import re
 import threading
@@ -25,11 +30,9 @@ from jarvis.logger import get_logger
 log = get_logger(__name__)
 
 REMINDERS_FILE = Path.home() / "Jarvis" / "reminders.json"
-CHECK_EVERY = 1.0          # seconds between "is anything due?" checks
 
-_lock = threading.Lock()   # the file is used by the main thread AND the reminder thread
-_stop = threading.Event()
-_thread = None
+# The file is used by the main thread and by announcements, maybe from different threads.
+_lock = threading.Lock()
 
 
 # ---------- understanding times ----------
@@ -218,7 +221,7 @@ def due_message(item: dict, title: str) -> str:
     return f"Reminder, {title}: {item['label']}."
 
 
-# ---------- the background thread ----------
+# ---------- notifications and due items ----------
 
 def notify(message: str) -> None:
     """Desktop notification. plyer picks the right method on Ubuntu and Windows."""
@@ -233,48 +236,144 @@ def notify(message: str) -> None:
         log.exception("desktop notification failed")
 
 
-def _announce(message: str) -> None:
-    notify(message)
-    try:
-        from jarvis import speech   # imported here so tests don't need speakers
-        speech.speak(message)
-    except Exception:
-        log.exception("could not speak reminder")
-
-
-def take_due(now: datetime = None) -> list[dict]:
-    """Remove and return everything that is due now (or overdue)."""
+def take_next_due(now: datetime = None):
+    """
+    Remove the earliest item that is due now and return it (None if nothing is due).
+    The file is saved BEFORE the caller says it, so it can never be said twice:
+    not by the next check, and not after a restart.
+    """
     now = now or datetime.now()
     with _lock:
         items = _load()
         due = [i for i in items if datetime.fromisoformat(i["due"]) <= now]
-        if due:
-            _save([i for i in items if i not in due])
-    return due
+        if not due:
+            return None
+        first = min(due, key=lambda i: i["due"])
+        _save([i for i in items if i["id"] != first["id"]])
+    return first
 
 
-def _loop(title: str) -> None:
-    while not _stop.wait(CHECK_EVERY):   # wait() returns True when stop() is called
-        try:
-            for item in take_due():
-                log.info("due: %s", item)
-                _announce(due_message(item, title))
-        except Exception:
-            log.exception("reminder check failed")   # never let this thread die
+def take_due(now: datetime = None) -> list[dict]:
+    """Remove and return everything that is due now (or overdue)."""
+    taken = []
+    while True:
+        item = take_next_due(now)
+        if item is None:
+            return taken
+        taken.append(item)
 
 
-def start(title: str) -> None:
-    global _thread
-    if _thread is not None:
-        return
-    _stop.clear()
-    _thread = threading.Thread(target=_loop, args=(title,), daemon=True, name="reminders")
-    _thread.start()
+def describe_when(when: datetime, now: datetime) -> str:
+    """'at 5:00 PM', 'tomorrow at 9:00 AM', 'yesterday at ...' or 'on Friday at ...'."""
+    days = (when.date() - now.date()).days
+    clock = f"at {describe_clock(when)}"
+    if days == 0:
+        return clock
+    if days == 1:
+        return f"tomorrow {clock}"
+    if days == -1:
+        return f"yesterday {clock}"
+    return f"on {when:%A} {clock}"
 
 
-def stop() -> None:
-    global _thread
-    _stop.set()
-    if _thread is not None:
-        _thread.join(timeout=2)
-    _thread = None
+def missed_message(item: dict, title: str, now: datetime) -> str:
+    when = describe_when(datetime.fromisoformat(item["due"]), now)
+    if item["kind"] == "timer":
+        return f"Your {item['label']} timer went off {when} while I was off, {title}."
+    return f"You missed a reminder {when}: {item['label']}."
+
+
+def take_missed(title: str, now: datetime = None) -> list[str]:
+    """
+    At start-up: remove everything that came due while Jarvis was off and
+    return one sentence for each ("You missed a reminder at 3:00 PM: call dad.").
+    """
+    now = now or datetime.now()
+    return [missed_message(item, title, now) for item in take_due(now)]
+
+
+# ---------- list, cancel, clear ----------
+
+MAX_LISTED = 5   # spoken replies stay short: name at most this many
+
+
+def _upcoming_reminders() -> list[dict]:
+    with _lock:
+        items = _load()
+    return sorted((i for i in items if i["kind"] == "reminder"), key=lambda i: i["due"])
+
+
+def _join_words(phrases: list[str]) -> str:
+    """['a'] -> 'a';  ['a', 'b'] -> 'a and b';  ['a', 'b', 'c'] -> 'a, b, and c'."""
+    if len(phrases) == 1:
+        return phrases[0]
+    if len(phrases) == 2:
+        return f"{phrases[0]} and {phrases[1]}"
+    return ", ".join(phrases[:-1]) + ", and " + phrases[-1]
+
+
+def list_reminders(title: str, now: datetime = None) -> str:
+    now = now or datetime.now()
+    upcoming = _upcoming_reminders()
+    with _lock:
+        timers = sum(1 for i in _load() if i["kind"] == "timer")
+    if not upcoming:
+        reply = f"You have no reminders, {title}."
+    else:
+        phrases = [f"{i['label']} {describe_when(datetime.fromisoformat(i['due']), now)}"
+                   for i in upcoming[:MAX_LISTED]]
+        if len(upcoming) > MAX_LISTED:
+            phrases.append(f"{len(upcoming) - MAX_LISTED} more")
+        count = "1 reminder" if len(upcoming) == 1 else f"{len(upcoming)} reminders"
+        reply = f"You have {count}, {title}: {_join_words(phrases)}."
+    if timers:
+        reply += " There's also 1 timer running." if timers == 1 else f" There are also {timers} timers running."
+    return reply
+
+
+def _match_score(about: str, label: str) -> float:
+    """How well what you said matches a reminder: 1.0 if every word you said is in it."""
+    about_words = about.split()
+    if about_words and all(word in label.split() for word in about_words):
+        return 1.0
+    return difflib.SequenceMatcher(None, about, label).ratio()
+
+
+def cancel_reminder(about: str, title: str) -> str:
+    """ "cancel the reminder about mom": removes the best match (and exact copies of it)."""
+    about = re.sub(r"^(?:to|about|for|that says|that|called) ", "", about.lower().strip(" .")).strip()
+    with _lock:
+        items = _load()
+        reminders_only = [i for i in items if i["kind"] == "reminder"]
+        if not reminders_only:
+            return f"You have no reminders, {title}."
+        if not about:
+            # "cancel the reminder": fine if there's only one, otherwise ask which.
+            if len(reminders_only) > 1:
+                return f"Which reminder should I cancel, {title}?"
+            best = reminders_only[0]
+        else:
+            best = max(reminders_only, key=lambda i: _match_score(about, i["label"]))
+            if _match_score(about, best["label"]) < 0.6:
+                return f"I couldn't find a reminder about {about}, {title}."
+        # Copies with exactly the same words go too: you meant that reminder.
+        gone = [i for i in reminders_only if i["label"] == best["label"]]
+        _save([i for i in items if i not in gone])
+    log.info("cancelled %d reminder(s): %s", len(gone), best["label"])
+    if len(gone) > 1:
+        return f"Okay {title}, I've cancelled {len(gone)} reminders: {best['label']}."
+    return f"Okay {title}, I've cancelled the reminder: {best['label']}."
+
+
+def clear_reminders(title: str) -> str:
+    """ "clear all reminders": removes every reminder (timers keep running)."""
+    with _lock:
+        items = _load()
+        kept = [i for i in items if i["kind"] != "reminder"]
+        cleared = len(items) - len(kept)
+        _save(kept)
+    log.info("cleared %d reminders", cleared)
+    if cleared == 0:
+        return f"You have no reminders, {title}."
+    count = "1 reminder" if cleared == 1 else f"{cleared} reminders"
+    return f"Done, {title}. I've cleared {count}."

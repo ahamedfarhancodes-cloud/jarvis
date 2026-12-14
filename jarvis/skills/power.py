@@ -43,10 +43,7 @@ def cancel(title: str) -> str:
 
 
 def _say(text: str) -> None:
-    """Speak from the timer thread. Never raises."""
+    """From the timer thread: queue it; the main thread says it at the next quiet moment."""
     log.warning(text)
-    try:
-        from jarvis import speech   # imported here so tests don't need speakers
-        speech.speak(text)
-    except Exception:
-        log.exception("could not speak power message")
+    from jarvis import announcements   # imported here: announcements imports the skills
+    announcements.add(text)

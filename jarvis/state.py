@@ -7,6 +7,7 @@ state.py - small settings Jarvis remembers between runs, in ~/Jarvis/state.json.
 Several features share this one file, each under its own key:
     "location"        the city you said today (skills/location.py)
     "active_project"  the build project follow-ups go to (claude_bridge.py)
+    "last_greeted_boot"  when the laptop booted the last time Jarvis greeted you (main.py)
 So always read, change your key, and write the whole dict back.
 """
 

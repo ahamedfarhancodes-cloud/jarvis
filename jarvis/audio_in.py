@@ -373,13 +373,27 @@ def transcribe(audio: np.ndarray) -> str:
     return text.strip()
 
 
+# True when the last record_command() heard only Jarvis's own voice, so
+# main.py can stay quiet instead of saying "I didn't catch that".
+last_was_own_voice = False
+
+
 def record_command(debug: bool = False, chime: bool = False) -> str:
     """Record one command and return it as text. Returns "" on silence or error."""
+    global last_was_own_voice
+    last_was_own_voice = False
     try:
         audio = record_audio(debug=debug, chime=chime)
         start = time.perf_counter()
         text = transcribe(audio)
         log.info("You: %r (%.2f s to transcribe)", text, time.perf_counter() - start)
+        if speech.is_own_voice(text):
+            # The microphone heard the speakers, not you. Treat it as silence,
+            # so Jarvis never answers (or confirms!) its own words.
+            log.warning("ignored my own voice: %r", text)
+            last_was_own_voice = True
+            print(f"(ignored: that was my own voice: {text})")
+            return ""
         # Shown in the terminal too, so you can see exactly what Whisper heard.
         print(f"You: {text}" if text else "You: (nothing heard)")
         return text

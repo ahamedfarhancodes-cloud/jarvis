@@ -43,10 +43,9 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from jarvis import confirm, os_helper
+from jarvis import announcements, confirm, os_helper
 from jarvis.config import load_config
 from jarvis.logger import get_logger
-from jarvis.skills import reminders
 from jarvis.state import read_state, write_state
 
 log = get_logger(__name__)
@@ -78,7 +77,7 @@ Rules:
   'brightness up', 'brightness down', 'set brightness to 70', 'play music', 'pause',
   'next song', 'open VS Code', 'open the terminal', 'open github.com', 'take a screenshot',
   'lock the screen', 'set a timer for 10 minutes', 'remind me at 5 pm to ...',
-  'take a note ...', 'what's the weather'.
+  'take a note ...', 'what's the weather', 'brief me' (the news briefing).
 - Never talk about permissions, tools, settings or modes, even if something is refused.
 
 The user said: {question}"""
@@ -384,13 +383,12 @@ def _do_research(topic: str, title: str) -> str:
 
 
 def _announce(message: str) -> None:
-    """Desktop notification plus speaking it (from the research thread)."""
-    reminders.notify(message)
-    try:
-        from jarvis import speech   # imported here so tests don't need speakers
-        speech.speak(message)
-    except Exception:
-        log.exception("could not speak research result")
+    """
+    Called from the research and build threads. They don't speak themselves:
+    the main thread says it at the next quiet moment (with a desktop notification),
+    so it can't talk over the briefing or get recorded as a command.
+    """
+    announcements.add(message)
 
 
 def describe_jobs(title: str) -> str:

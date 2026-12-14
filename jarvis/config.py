@@ -36,6 +36,10 @@ DEFAULTS = {
     "build_sandbox": True,
     "research_dir": "~/Jarvis/research",
     "notes_file": "~/Jarvis/notes.md",
+    "location_override": "",
+    "briefing_enabled": True,
+    "briefing_words": 700,
+    "tech_topics": ["artificial intelligence", "programming", "open source", "developer tools"],
 }
 
 # Which settings are folders (create them) and which are files (create their parent folder).

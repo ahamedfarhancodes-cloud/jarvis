@@ -14,4 +14,12 @@ whisper_prompt: "Your Name, Jarvis, your college, your city, VS Code, YouTube, C
 # Ubuntu: set to false to build without Claude Code's sandbox (no question asked).
 # build_sandbox: false
 
+# Your city, if the internet lookup gets it wrong (e.g. it says your ISP's city).
+# location_override: "Chennai, Tamil Nadu, India"
+
+# News briefing at start-up (after each boot). "brief me" still works when it's off.
+# briefing_enabled: false
+# briefing_words: 400            # shorter briefing (700 is about 5 minutes)
+# tech_topics: [artificial intelligence, python, robotics]
+
 # shortcuts: (coming later)

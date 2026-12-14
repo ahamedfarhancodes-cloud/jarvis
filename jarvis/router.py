@@ -36,7 +36,7 @@ TRAILING_FILLER = ["please", "jarvis", "for me", "thanks", "thank you", "now"]
 CAPABILITIES = ("I can tell the time and weather, open apps and websites, search Google "
                 "and YouTube, play music, and control volume, brightness and the screen. "
                 "I can also take notes, set timers and reminders, research topics and "
-                "build small projects in the background, and answer anything else with Claude.")
+                "build small projects in the background, read you the news, and answer anything else with Claude.")
 
 
 def clean(text: str) -> str:
@@ -201,6 +201,15 @@ ROUTES = [
     # The words before "timer" must be a duration, so "cancel the timer" isn't matched.
     (r"(?:set |start )?(?:a |an )?(?:(?:\S+ ){1,4}(?:seconds?|minutes?|hours?|mins?) )?timer(?: for .+)?",
      lambda m, t: reminders.add_timer(m.group(0), t)),
+    # list / clear / cancel come before "reminder ..." (which would set a new one).
+    (r"(?:list|show|read|tell)(?: me)?(?: all)? my reminders|what are my reminders"
+     r"|what reminders do i have|do i have any reminders|(?:my|any) reminders",
+     lambda m, t: reminders.list_reminders(t)),
+    (r"(?:clear|delete|remove|cancel) (?:all )?(?:of )?(?:my |the )?reminders",
+     lambda m, t: reminders.clear_reminders(t)),
+    (r"(?:cancel|delete|remove) (?:the |my )?reminder(?: (?:about|to|for|that says|called) (.+))?"
+     r"|(?:cancel|delete|remove) (?:the |my )?(.+?) reminder",
+     lambda m, t: reminders.cancel_reminder(_first_group(m) or "", t)),
     (r"(?:remind me|set a reminder(?: for)?|reminder) (.+)",
      lambda m, t: reminders.add_reminder(m.group(1), t)),
 
@@ -236,9 +245,24 @@ ROUTES = [
 _COMPILED = [(re.compile(pattern), function) for pattern, function in ROUTES]
 
 
-def _first_group(match) -> str:
-    """Patterns with several alternatives ("A|B") capture in different groups; return whichever matched."""
-    return next(g for g in match.groups() if g)
+def _first_group(match):
+    """Patterns with several alternatives ("A|B") capture in different groups; return whichever
+    matched (None if none did, e.g. a plain "cancel the reminder")."""
+    return next((g for g in match.groups() if g), None)
+
+
+# "brief me", "what's the news", "read me the news", "give me the news briefing" ...
+# Not in ROUTES: the briefing speaks section by section and listens for "skip",
+# so main.py runs it itself instead of speaking one reply.
+BRIEFING = re.compile(
+    r"brief me|(?:give me |read me )?(?:the |my |a )?(?:news|morning) briefing"
+    r"|what(?:'s| is) (?:in )?the news(?: today)?|(?:give|read|tell) me the news(?: today)?"
+    r"|(?:the )?news(?: today| please)?|what(?:'s| is) happening (?:in the world|today)")
+
+
+def is_briefing(text: str) -> bool:
+    """True if the command asks for the news briefing."""
+    return BRIEFING.fullmatch(clean(text)) is not None
 
 
 def handle(text: str):

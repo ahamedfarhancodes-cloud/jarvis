@@ -27,6 +27,7 @@ jeepney; sys_platform == "linux" # talks to the Ubuntu screenshot portal over D-
 PyYAML              # reads config.yaml
 requests            # simple web requests
 feedparser          # reads RSS news feeds
+psutil              # when the laptop booted (greet once per boot)
 
 # --- Testing ---
 pytest

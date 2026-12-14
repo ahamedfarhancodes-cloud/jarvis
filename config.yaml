@@ -17,4 +17,16 @@ build_sandbox: true
 research_dir: "~/Jarvis/research"    # saved research reports
 notes_file: "~/Jarvis/notes.md"      # "take a note" goes here
 
-# Your city: say "I'm in <city>" (lasts until midnight); otherwise it's looked up online.
+# Your city: say "I'm in <city>" (lasts until midnight); otherwise location_override
+# if set (e.g. "Chennai" or "Chennai, Tamil Nadu, India"), otherwise it's looked up online.
+location_override: ""
+
+# News briefing: read after the first start-up since the laptop booted,
+# and any time you say "brief me" or "what's the news".
+briefing_enabled: true
+briefing_words: 700            # about 5 minutes of speech
+tech_topics:                   # searched for in the tech section, besides the tech headlines
+  - artificial intelligence
+  - programming
+  - open source
+  - developer tools

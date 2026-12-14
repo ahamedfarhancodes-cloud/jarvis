@@ -11,7 +11,7 @@ from datetime import datetime
 
 import pytest
 
-from jarvis import confirm, os_helper, router, state
+from jarvis import confirm, news, os_helper, router, state
 from jarvis.skills import location, notes, reminders, system, time_date, weather, web
 
 
@@ -37,7 +37,8 @@ def calls(monkeypatch, tmp_path):
     monkeypatch.setattr(system, "SCREENSHOT_DIR", tmp_path / "shots")
     monkeypatch.setattr(notes, "_notes_file", lambda: tmp_path / "notes.md")
     monkeypatch.setattr(reminders, "REMINDERS_FILE", tmp_path / "reminders.json")
-    monkeypatch.setattr(location, "CACHE_FILE", tmp_path / "location.json")
+    monkeypatch.setattr(news, "LOCATION_CACHE", tmp_path / "location.json")
+    monkeypatch.setattr(news, "location_override", lambda: "")   # ignore config.local.yaml
     monkeypatch.setattr(state, "STATE_FILE", tmp_path / "state.json")
     monkeypatch.setattr(location, "_today", lambda: "2026-12-14")
     return done
@@ -332,7 +333,7 @@ def fake_internet(monkeypatch, city="Chennai", weather_text="Partly cloudy|+31°
         if "ipinfo" in url:
             return FakeResponse(data={"city": city})
         return FakeResponse(weather_text)
-    monkeypatch.setattr(location.requests, "get", fake_get)
+    monkeypatch.setattr(news.requests, "get", fake_get)
     monkeypatch.setattr(weather.requests, "get", fake_get)
     return urls
 
