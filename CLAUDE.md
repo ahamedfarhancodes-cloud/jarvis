@@ -29,6 +29,9 @@ Every session must follow the rules below.
 - Shutdown, restart, log out and deleting files require the user to say the exact phrase
   **"confirm <action>"** (e.g. "confirm shutdown") — handled by `confirm.py`.
 - Build mode runs only inside `projects_dir` (set it as the working directory and refuse paths outside it).
+- On Ubuntu, build mode runs in Claude Code's sandbox when `build_sandbox` is true (the default).
+  If the sandbox can't start, a build runs without it only after "confirm build without sandbox",
+  and only for that one build.
 - **Never** use `--dangerously-skip-permissions` or `--permission-mode bypassPermissions`.
   Grant only the specific tools a mode needs with `--allowedTools`.
 
@@ -37,7 +40,9 @@ Every session must follow the rules below.
   and log the full details (traceback) to `~/Jarvis/jarvis.log` via `jarvis/logger.py`.
 
 ## Spoken replies
-- At most 2 sentences, except the news briefing and research summaries.
+- Local command replies (router skills): at most 2 sentences.
+- Claude ask-mode answers: at most 3 short sentences.
+- The news briefing and research summaries may be longer.
 - Address the user with `user_title` from config (default "sir").
 
 ## Code style

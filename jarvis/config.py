@@ -27,6 +27,7 @@ DEFAULTS = {
     "whisper_prompt": "Farhan, Jarvis, VIT, DSA, VS Code, YouTube, Ubuntu, Claude.",
     "voice": "en-GB-RyanNeural",
     "projects_dir": "~/JarvisProjects",
+    "build_sandbox": True,
     "research_dir": "~/Jarvis/research",
     "notes_file": "~/Jarvis/notes.md",
 }

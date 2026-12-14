@@ -15,6 +15,7 @@ import os
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import threading
 import uuid
@@ -152,6 +153,102 @@ def open_app(app: str) -> bool:
                 _start([option])
                 return True
         return False
+
+
+def open_file(path: Path) -> bool:
+    """Open a file in its default app (e.g. a .md report in the text editor)."""
+    if is_windows():
+        os.startfile(str(path))   # Windows-only: same as double-clicking the file
+        return True
+    else:
+        # xdg-open asks Ubuntu which app handles this kind of file.
+        if not shutil.which("xdg-open"):
+            return False
+        _start(["xdg-open", str(path)])
+        return True
+
+
+def open_in_vscode(folder: Path) -> bool:
+    """Open a folder in VS Code. Returns False if VS Code isn't installed."""
+    # 'code' is on the PATH on both systems once VS Code is installed
+    # (on Windows it is code.cmd; which() finds that too).
+    code = shutil.which("code")
+    if code is None:
+        return False
+    if is_windows():
+        # CREATE_NO_WINDOW: don't flash a black console window for code.cmd.
+        subprocess.Popen([code, str(folder)], creationflags=subprocess.CREATE_NO_WINDOW)
+        return True
+    else:
+        _start([code, str(folder)])
+        return True
+
+
+# ---------- running and stopping long jobs (Claude builds) ----------
+
+def claude_sandbox() -> str:
+    """
+    Can Claude Code's Bash sandbox run here? Returns:
+      "none"    - Windows: Claude Code has no sandbox on native Windows, so
+                  builds keep the normal permission rules only.
+      "ready"   - Linux, and the sandbox can start.
+      "missing" - Linux without bubblewrap or socat (the sandbox needs both).
+      "blocked" - Linux, but the system's security settings stop it starting.
+    """
+    if is_windows():
+        return "none"
+    else:
+        if not (shutil.which("bwrap") and shutil.which("socat")):
+            return "missing"
+        if not _nested_user_namespace_works():
+            return "blocked"
+        return "ready"
+
+
+def _nested_user_namespace_works() -> bool:
+    """
+    Claude Code's sandbox starts bubblewrap, then makes a second "user
+    namespace" inside it. Ubuntu's AppArmor profile for bubblewrap
+    (bwrap-userns-restrict) can forbid that second step, and then every
+    sandboxed command fails. This tries the same two steps with a harmless
+    'true' command, which takes a few milliseconds.
+    """
+    if not shutil.which("unshare"):
+        return True   # can't test; Claude Code refuses commands itself if it fails
+    command = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+               "--unshare-pid", "--", "unshare", "--user", "--map-root-user", "true"]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        log.exception("sandbox check failed to run")
+        return False
+    if result.returncode != 0:
+        log.warning("sandbox can't start here: %s", result.stderr.strip())
+    return result.returncode == 0
+
+
+def new_process_group() -> dict:
+    """
+    Extra Popen options that start a program in its own process group.
+    Claude may start npm, node or python itself; putting them all in one
+    group lets kill_process_tree() stop every one of them, not just Claude.
+    """
+    if is_windows():
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    else:
+        return {"start_new_session": True}   # the new group's id = the program's pid
+
+
+def kill_process_tree(process) -> None:
+    """Stop a program started with new_process_group() and everything it started."""
+    if is_windows():
+        # /T = the whole tree of programs it started, /F = force.
+        _run(["taskkill", "/T", "/F", "/PID", str(process.pid)])
+    else:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass   # it had already finished
 
 
 # ---------- volume ----------

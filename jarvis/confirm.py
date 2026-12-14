@@ -1,5 +1,6 @@
 """
-confirm.py - safety check for risky actions (shutdown, restart, log out, deleting files).
+confirm.py - safety check for risky actions (shutdown, restart, log out, deleting files,
+building without the sandbox).
 
     confirmed("shutdown")  ->  True only if the user says "confirm shutdown"
 
@@ -21,10 +22,14 @@ ACTION_WORDS = {
     "restart": ["restart", "reboot"],
     "logout": ["logout", "log out", "log off", "sign out"],
     "delete": ["delete"],
+    # The whole phrase, so "confirm build" alone doesn't count.
+    "build_unsandboxed": ["build without sandbox", "build without the sandbox",
+                          "build without a sandbox"],
 }
 
 # How Jarvis says each action out loud in "Say confirm ___ to go ahead."
-SPOKEN = {"shutdown": "shut down", "restart": "restart", "logout": "log out", "delete": "delete"}
+SPOKEN = {"shutdown": "shut down", "restart": "restart", "logout": "log out", "delete": "delete",
+          "build_unsandboxed": "build without sandbox"}
 
 
 def _speak(text: str) -> None:
@@ -51,9 +56,15 @@ def is_confirmation(reply: str, action: str) -> bool:
     return has_confirm and has_action
 
 
-def confirmed(action: str) -> bool:
-    """Ask for "confirm <action>" and listen once. Returns True only on a clear yes."""
-    speak_fn(f"Say confirm {SPOKEN[action]} to go ahead.")
+def confirmed(action: str, reason: str = "") -> bool:
+    """
+    Ask for "confirm <action>" and listen once. Returns True only on a clear yes.
+    reason: an optional sentence said first, explaining why we're asking.
+    """
+    question = f"Say confirm {SPOKEN[action]} to go ahead."
+    if reason:
+        question = f"{reason} {question}"
+    speak_fn(question)
     reply = listen_fn()
     ok = is_confirmation(reply, action)
     log.info("confirm %s: heard %r -> %s", action, reply, "yes" if ok else "no")

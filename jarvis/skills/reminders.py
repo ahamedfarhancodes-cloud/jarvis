@@ -220,7 +220,7 @@ def due_message(item: dict, title: str) -> str:
 
 # ---------- the background thread ----------
 
-def _notify(message: str) -> None:
+def notify(message: str) -> None:
     """Desktop notification. plyer picks the right method on Ubuntu and Windows."""
     try:
         from plyer import notification
@@ -234,7 +234,7 @@ def _notify(message: str) -> None:
 
 
 def _announce(message: str) -> None:
-    _notify(message)
+    notify(message)
     try:
         from jarvis import speech   # imported here so tests don't need speakers
         speech.speak(message)

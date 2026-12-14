@@ -2,7 +2,7 @@
 router.py - decides whether a command is a fast local one.
 
     handle(text) -> the reply to speak, or None if no local command matches
-                    (main.py will send those to Claude in a later step)
+                    (main.py then sends it to Claude with claude_bridge.ask)
 
 How it works:
   1. clean() tidies what Whisper wrote: lower case, no end punctuation, and
@@ -20,6 +20,7 @@ instead of getting a wrong answer.
 
 import re
 
+from jarvis import claude_bridge
 from jarvis.config import load_config
 from jarvis.logger import get_logger
 from jarvis.skills import location, notes, power, reminders, system, time_date, weather, web
@@ -34,8 +35,8 @@ TRAILING_FILLER = ["please", "jarvis", "for me", "thanks", "thank you", "now"]
 
 CAPABILITIES = ("I can tell the time and weather, open apps and websites, search Google "
                 "and YouTube, play music, and control volume, brightness and the screen. "
-                "I can also take notes, set timers and reminders, and answer anything "
-                "else with Claude.")
+                "I can also take notes, set timers and reminders, research topics and "
+                "build small projects in the background, and answer anything else with Claude.")
 
 
 def clean(text: str) -> str:
@@ -67,6 +68,8 @@ def clean(text: str) -> str:
 # (e.g. "play X on youtube" before plain "play").
 
 APP_LIKE = r"(?:the )?(.+?)(?: app| application)?"
+PROJECT_WORDS = (r"(?:project|app|application|website|web ?site|web ?app|web ?page|site|script"
+                 r"|game|tool|program|bot|api|server|extension|cli|dashboard|page)")
 PERCENT = r"(\d{1,3})(?: ?%| percent)?"
 
 ROUTES = [
@@ -93,6 +96,35 @@ ROUTES = [
      lambda m, t: power.power("logout", t)),
     (r"lock(?: the)?(?: screen| computer| pc| laptop)?",
      lambda m, t: system.lock(t)),
+
+    # --- Claude background research (before "search ..." and "open <app>") ---
+    (r"(?:do |start )?(?:some |a )?research (?:on |about |into )?(.+)"
+     r"|(?:do |take )?(?:a )?deep dive (?:on|into) (.+)"
+     r"|find out everything (?:about|on) (.+)",
+     lambda m, t: claude_bridge.research(_first_group(m), t)),
+    (r"what are you (?:working on|doing in the background)(?: right now| now)?"
+     r"|what(?:'s| is) running in the background|(?:list|show)(?: me)? (?:the )?background jobs",
+     lambda m, t: claude_bridge.describe_jobs(t)),
+    (r"open (?:my |the )?(?:last|latest|newest|most recent) (?:research )?report",
+     lambda m, t: claude_bridge.open_last_report(t)),
+
+    # --- Claude build mode: follow-ups and project control (before "open <app>") ---
+    # (Starting a NEW build is near the bottom, so "make a note..." isn't read as a build.)
+    (r"(?:cancel|stop|abort|kill) (?:the |my )?build",
+     lambda m, t: claude_bridge.cancel_build(t)),
+    (r"how(?:'s| is) (?:the |my )?build(?: going| doing)?|(?:what(?:'s| is) the )?build status"
+     r"|is (?:the |my )?build (?:done|finished|ready)",
+     lambda m, t: claude_bridge.build_status(t)),
+    (r"open (?:the |my )?(?:current |active )?project(?: in (?:vs ?code|visual studio code))?",
+     lambda m, t: claude_bridge.open_project(t)),
+    (r"switch (?:to )?(?:the )?project (?:to )?(.+)|switch to (?:the )?(.+?) project",
+     lambda m, t: claude_bridge.switch_project(_first_group(m), t)),
+    (r"in the project (.+)",
+     lambda m, t: claude_bridge.build_follow_up(m.group(1), t)),
+    (r"add .+ to the project",
+     lambda m, t: claude_bridge.build_follow_up(m.group(0), t)),
+    (r"continue (?:the |my )?project(?: (?:and|with|by) (.+))?",
+     lambda m, t: claude_bridge.build_follow_up(m.group(1) or "Continue where you left off.", t)),
 
     # --- websites, search and YouTube (before "open <app>" and plain "play") ---
     (r"(?:open|go to|launch) ([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|in|io|dev|ai|edu|co))",
@@ -160,6 +192,12 @@ ROUTES = [
     (r"(?:(?:what(?:'s| is)|how(?:'s| is)) )?(?:the )?weather(?: like)?(?: (?:today|now|outside|right now))?"
      r"(?: in (?P<city>.+?))?(?: (?:today|now|right now))?",
      lambda m, t: weather.weather(m.group("city"), t)),
+
+    # --- Claude build mode: a new project. Last, so notes, reminders etc. win.
+    # The thing to build must be named in the first few words ("make a list of
+    # programs" isn't a build: "programs" isn't one of the PROJECT_WORDS).
+    (rf"(?:build|create|make)(?: me)? (?:a|an) (?:\S+ ){{0,3}}{PROJECT_WORDS}\b.*",
+     lambda m, t: claude_bridge.build_new(m.group(0), t)),
 ]
 
 # Compile once at start-up (faster than re-reading the patterns every time).

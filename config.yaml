@@ -8,6 +8,10 @@ whisper_prompt: "Farhan, Jarvis, VIT, Vellore, DSA, VS Code, YouTube, Ubuntu, Cl
 voice: "en-GB-RyanNeural"      # edge-tts voice
 
 projects_dir: "~/JarvisProjects"     # build mode may only write here
+# Ubuntu only: run build-mode commands (npm, python, git...) in Claude Code's sandbox,
+# so they can't write outside the project or reach the internet beyond npm/pip.
+# If the sandbox can't start, Jarvis asks you to say "confirm build without sandbox".
+build_sandbox: true
 research_dir: "~/Jarvis/research"    # saved research reports
 notes_file: "~/Jarvis/notes.md"      # "take a note" goes here
 

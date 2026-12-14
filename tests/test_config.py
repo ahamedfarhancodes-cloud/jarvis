@@ -30,3 +30,9 @@ def test_values_from_file(tmp_path, monkeypatch):
 
 def test_is_windows_returns_bool():
     assert isinstance(is_windows(), bool)
+
+
+def test_build_sandbox_is_on_by_default(tmp_path):
+    from jarvis.config import load_config
+    cfg = load_config(tmp_path / "missing.yaml")
+    assert cfg["build_sandbox"] is True

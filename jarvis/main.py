@@ -5,8 +5,8 @@ The main loop:
     1. wait for "hey jarvis"
     2. play a chime
     3. record a command and turn it into text
-    4. router.handle() runs local commands (time, apps, volume, ...);
-       anything else, for now, gets "You said ..." (Claude comes later)
+    4. router.handle() runs local commands (time, apps, volume, research ...);
+       anything else is asked to Claude (claude_bridge.ask)
     5. back to 1
 
 Interrupting: if "hey jarvis" is heard while Jarvis is talking, Jarvis stops
@@ -16,7 +16,7 @@ Ctrl+C exits cleanly and closes the microphone.
 
 import re
 
-from jarvis import audio_in, router, speech
+from jarvis import audio_in, claude_bridge, router, speech
 from jarvis.config import load_config
 from jarvis.logger import LOG_FILE, get_logger
 from jarvis.os_helper import os_name
@@ -59,7 +59,9 @@ def handle_command(title: str) -> None:
     else:
         reply = router.handle(text)
         if reply is None:
-            reply = f"You said: {text}"     # later: send it to Claude
+            # Not a local command: ask Claude. If it takes more than a few
+            # seconds, say "Let me check" once so the silence isn't confusing.
+            reply = claude_bridge.ask(text, on_slow=lambda: speech.speak(f"Let me check, {title}."))
         speech.speak(reply)
 
 
