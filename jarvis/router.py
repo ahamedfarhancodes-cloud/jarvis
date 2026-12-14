@@ -216,7 +216,8 @@ ROUTES = [
     (rf"(?:cancel|delete|remove) (?:the |my )?{REMINDER}(?: (?:about|to|for|that says|called) (.+))?"
      rf"|(?:cancel|delete|remove) (?:the |my )?(.+?) {REMINDER}",
      lambda m, t: reminders.cancel_reminder(_first_group(m) or "", t)),
-    (rf"(?:remind me|set an? {REMINDER}(?: for)?|{REMINDER}) (.+)",
+    # "for" is left in the text: in "set a reminder for 5 pm" it's part of the time.
+    (rf"(?:remind me|set an? {REMINDER}|{REMINDER}) (.+)",
      lambda m, t: reminders.add_reminder(m.group(1), t)),
 
     # --- location (lasts until midnight) ---

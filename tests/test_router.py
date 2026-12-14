@@ -288,6 +288,13 @@ def test_timer_routes(calls, tmp_path):
     ("at 9 am to revise DSA", "2026-12-15T09:00:00", "revise dsa", "tomorrow at 9:00 AM"),  # 9 am passed
     ("tomorrow at 8 to go to the gym", "2026-12-15T08:00:00", "go to the gym", "tomorrow at 8:00 AM"),
     ("at 3 to call dad", "2026-12-14T15:00:00", "call dad", "at 3:00 PM"),   # no am/pm: next 3 o'clock
+    # "for <time>" works like "at <time>"
+    ("for 5 pm to call mom", "2026-12-14T17:00:00", "call mom", "at 5:00 PM"),
+    ("for 5:30 to stretch", "2026-12-14T17:30:00", "stretch", "at 5:30 PM"),
+    ("for noon to eat lunch", "2026-12-14T12:00:00", "eat lunch", "at 12:00 PM"),
+    ("for tomorrow at 9 am to call mom", "2026-12-15T09:00:00", "call mom", "tomorrow at 9:00 AM"),
+    # "for" that isn't a time stays part of the task
+    ("to book a table for 2 at 7 pm", "2026-12-14T19:00:00", "book a table for 2", "at 7:00 PM"),
 ])
 def test_reminders(text, due, task, spoken, calls, tmp_path):
     assert reminders.add_reminder(text, "sir", now=NOW) == f"Okay sir, I'll remind you {spoken}."
@@ -297,6 +304,25 @@ def test_reminders(text, due, task, spoken, calls, tmp_path):
 
 def test_reminder_needs_a_time(calls):
     assert router.handle("remind me to call mom") == "When should I remind you, sir?"
+    # "for 5 minutes" is a length of time, not a clock time ("in 5 minutes" is the way).
+    assert router.handle("remind me for 5 minutes") == "When should I remind you, sir?"
+
+
+class FixedNow(datetime):
+    """datetime whose now() is NOW (10 AM), so 5 pm is still later today."""
+    @classmethod
+    def now(cls, tz=None):
+        return NOW
+
+
+@pytest.mark.parametrize("text", ["Set a reminder for 5 pm to call mom.", "Remind me for 5 pm to call mom.",
+                                  "Set a remainder for 5 p.m. to call mom"])
+def test_for_time_through_router(text, calls, tmp_path, monkeypatch):
+    monkeypatch.setattr(reminders, "datetime", FixedNow)
+    assert router.handle(text) == "Okay sir, I'll remind you at 5:00 PM."
+    item = saved(tmp_path)[0]
+    assert (item["due"], item["label"]) == ("2026-12-14T17:00:00", "call mom")
+
 
 
 def test_due_items_are_removed_and_announced(calls, tmp_path):

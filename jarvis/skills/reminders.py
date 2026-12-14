@@ -79,6 +79,16 @@ def normalise(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+# "for" + something that can only be a clock time: "for 5 pm", "for 5:30", "for noon".
+# A bare number isn't enough: "for 2" (a table for 2) and "for 5 minutes" aren't times.
+FOR_CLOCK_RE = re.compile(r"\bfor (?=(?:\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)|\d{1,2}[:.]\d{2}|noon|midnight)\b)")
+
+
+def for_means_at(text: str) -> str:
+    """ "remind me for 5 pm to call mom" -> "remind me at 5 pm to call mom"."""
+    return FOR_CLOCK_RE.sub("at ", text)
+
+
 def duration_seconds(phrase: str) -> int:
     """'1 hour and 30 minutes' -> 5400."""
     total = 0
@@ -188,7 +198,7 @@ def add_timer(text: str, title: str, now: datetime = None) -> str:
 def add_reminder(text: str, title: str, now: datetime = None) -> str:
     """text is everything after "remind me", e.g. "to call mom at 5 pm"."""
     now = now or datetime.now()
-    text = normalise(text)
+    text = for_means_at(normalise(text))
 
     # When? Either "in <duration>" or "at <time>".
     when, time_words, spoken_when = None, None, None
@@ -208,7 +218,8 @@ def add_reminder(text: str, title: str, now: datetime = None) -> str:
     # What? Whatever is left once the time words are removed.
     task = text.replace(time_words, " ").replace("tomorrow", " ")
     task = re.sub(r"\s+", " ", task).strip(" .,")
-    task = re.sub(r"^(?:to|that|about|me to)\s+", "", task)
+    # "for tomorrow at 9 to call mom" leaves "for to call mom": strip all the lead-in words.
+    task = re.sub(r"^(?:(?:for|to|that|about|me to)\s+)+", "", task)
     if not task:
         task = "this"
     _add(when, "reminder", task)
