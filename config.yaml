@@ -6,7 +6,7 @@ user_title: "sir"              # how Jarvis addresses you
 wake_threshold: 0.5            # 0..1, higher = fewer false wake-ups but harder to trigger
 whisper_model: "base.en"       # faster-whisper model (tiny.en, base.en, small.en, ...). base.en: slower than tiny.en (~3.4 s vs ~1.6 s) but more accurate on real speech
 # Words Whisper should expect (names, jargon). Helps it spell them right.
-whisper_prompt: "Jarvis, VS Code, YouTube, Ubuntu, Claude, to-do list, todo app, reminder."
+whisper_prompt: "Jarvis, VS Code, YouTube, Ubuntu, Claude, HUD, to-do list, todo app, reminder, play, song, playlist, lo-fi."
 voice: "en-GB-RyanNeural"      # edge-tts voice
 
 projects_dir: "~/JarvisProjects"     # build mode may only write here
@@ -42,3 +42,22 @@ tech_topics:                   # searched for in the tech section, besides the t
   - programming
   - open source
   - developer tools
+
+# Music plays on YouTube. "play believer" plays the first result for "believer";
+# "play music" with no song named plays this. "play my playlist" opens
+# music_playlist_url: set it in config.local.yaml (it's personal).
+default_music: "lofi hip hop mix"
+music_playlist_url: ""
+
+# The arc-reactor HUD: a full-screen window opened at start-up. Say "show HUD",
+# "hide HUD" or "HUD on top". On Windows it stays behind your other windows like a
+# live wallpaper. If it can't open, Jarvis still works by voice (see ~/Jarvis/hud.log).
+hud_enabled: true
+# Each HUD button runs the voice command next to it. Change the commands as you like.
+hud_buttons:
+  Apps: "list my shortcuts"
+  Docs: "open my last report"
+  Code: "open vs code"
+  News: "brief me"
+  Notes: "read my notes"
+  Music: "play music"

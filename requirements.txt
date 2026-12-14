@@ -12,7 +12,13 @@ av<16               # audio decoding for faster-whisper (v16+ breaks its file lo
 # --- Voice output ---
 edge-tts            # natural online voice (en-GB-RyanNeural)
 pyttsx3             # offline fallback voice
-pygame-ce           # plays audio and lets us stop it mid-sentence (imported as "pygame")
+miniaudio           # decodes the mp3/wav files; sounddevice (above) plays them
+
+# --- HUD window ---
+pywebview           # shows jarvis/hud/hud.html (Edge WebView2 on Windows, GTK on Ubuntu)
+PyGObject; sys_platform == "linux"  # GTK for pywebview. Needs first:
+                    #   sudo apt install pkg-config python3-dev libgirepository-2.0-dev libcairo2-dev gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+pywin32; sys_platform == "win32"    # keeps the HUD behind other windows on Windows
 
 # --- Local commands (router skills) ---
 mss                       # screenshots (Windows, and Ubuntu on X11)
@@ -28,7 +34,7 @@ PyYAML              # reads config.yaml
 requests            # simple web requests
 feedparser          # reads RSS news feeds
 pypdf               # reads PDF shortcuts aloud
-psutil              # when the laptop booted (greet once per boot)
+psutil              # when the laptop booted (greet once per boot); HUD system stats
 
 # --- Testing ---
 pytest

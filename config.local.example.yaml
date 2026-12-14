@@ -28,4 +28,8 @@ whisper_prompt: "Your Name, Jarvis, your college, your city, VS Code, YouTube, C
 # Full path to Claude Code. The install scripts fill this in for you.
 # claude_path: "/home/you/.local/bin/claude"        (Windows: 'C:\Users\you\.local\bin\claude.exe')
 
+# Music: "play my playlist" opens this link; "play music" plays default_music.
+# music_playlist_url: "https://www.youtube.com/playlist?list=..."
+# default_music: "arijit singh songs"
+
 # Your shortcuts ("open dsa notes") are in shortcuts.yaml, not here.

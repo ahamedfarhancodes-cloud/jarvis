@@ -26,6 +26,18 @@ if [ ! -x .venv/bin/python ]; then
         exit 1
     fi
 fi
+# The HUD window uses GTK + WebKit. pip builds PyGObject (GTK for Python) from source,
+# which needs these system packages first, or the pip install below fails.
+HUD_PACKAGES="pkg-config python3-dev libgirepository-2.0-dev libcairo2-dev gir1.2-gtk-3.0 gir1.2-webkit2-4.1"
+MISSING_HUD=""
+for package in $HUD_PACKAGES; do
+    dpkg -s "$package" > /dev/null 2>&1 || MISSING_HUD="$MISSING_HUD $package"
+done
+if [ -n "$MISSING_HUD" ]; then
+    echo "The HUD window needs some system packages first. Run this, then run this script again:" >&2
+    echo "    sudo apt install$MISSING_HUD" >&2
+    exit 1
+fi
 echo "Installing packages (this can take a few minutes the first time) ..."
 .venv/bin/python -m pip install --quiet --upgrade pip
 .venv/bin/python -m pip install --quiet -r requirements.txt

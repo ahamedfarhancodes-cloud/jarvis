@@ -841,3 +841,87 @@ def describe_systemd_refusal(stderr: str) -> str:
     if match:
         return f"{match.group(1)} is blocking it: {match.group(2)}."
     return "The system refused: " + (stderr.strip().splitlines() or ["no reason given"])[-1]
+
+
+# ---------- the HUD window (jarvis/hud/hud.py) ----------
+
+def hud_gui() -> str:
+    """Which pywebview backend draws the HUD: Edge WebView2 on Windows, GTK + WebKit on Ubuntu."""
+    if is_windows():
+        return "edgechromium"
+    else:
+        return "gtk"
+
+
+def hud_window_options() -> dict:
+    """
+    Extra pywebview create_window() settings for the HUD.
+    Windows: focus=False, so clicking a HUD button doesn't bring the window in front
+    of your other windows (it's a live wallpaper there).
+    Ubuntu: a normal window you can show and hide; nothing extra.
+    """
+    if is_windows():
+        return {"focus": False}
+    else:
+        return {}
+
+
+def hud_send_to_back(window_title: str) -> None:
+    """
+    Windows: put the HUD behind every other window, like a wallpaper
+    (SetWindowPos with HWND_BOTTOM, without moving, resizing or focusing it).
+    Ubuntu: nothing (GNOME has no "always at the bottom" for normal windows).
+    """
+    if is_windows():
+        import win32con   # pywin32, installed on Windows only
+        import win32gui
+        hwnd = win32gui.FindWindow(None, window_title)
+        if hwnd:
+            flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_NOACTIVATE
+            win32gui.SetWindowPos(hwnd, win32con.HWND_BOTTOM, 0, 0, 0, 0, flags)
+    else:
+        pass
+
+
+def _split_nmcli_line(line: str) -> list[str]:
+    """nmcli -t separates fields with ':' and writes a ':' inside a name as '\\:'."""
+    fields = re.split(r"(?<!\\):", line)
+    return [field.replace("\\:", ":") for field in fields]
+
+
+def parse_nmcli_wifi(output: str):
+    """From 'nmcli -t -f ACTIVE,SSID,SIGNAL device wifi list': (name, signal %) of the
+    connected network, or None."""
+    for line in output.splitlines():
+        fields = _split_nmcli_line(line)
+        if len(fields) == 3 and fields[0] == "yes":
+            return fields[1], int(fields[2] or 0)
+    return None
+
+
+def parse_netsh_wifi(output: str):
+    """From 'netsh wlan show interfaces': (name, signal %) or None if not connected."""
+    # "BSSID" lines also contain "SSID", so the line must START with SSID.
+    name = re.search(r"^\s*SSID\s*:\s*(.+?)\s*$", output, re.M)
+    signal_match = re.search(r"^\s*Signal\s*:\s*(\d+)\s*%", output, re.M)
+    if not name:
+        return None
+    return name.group(1), int(signal_match.group(1)) if signal_match else 0
+
+
+def wifi_status():
+    """The Wi-Fi network you're on and its signal: ("HomeWifi", 72), or None. Never raises."""
+    try:
+        if is_windows():
+            result = subprocess.run(["netsh", "wlan", "show", "interfaces"], capture_output=True,
+                                    text=True, timeout=5, creationflags=subprocess.CREATE_NO_WINDOW)
+            return parse_netsh_wifi(result.stdout)
+        else:
+            # --rescan no: just report, don't make the Wi-Fi card scan every time.
+            result = subprocess.run(["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL", "device", "wifi",
+                                     "list", "--rescan", "no"], capture_output=True, text=True,
+                                    timeout=5)
+            return parse_nmcli_wifi(result.stdout)
+    except Exception:
+        log.debug("could not read the Wi-Fi status", exc_info=True)
+        return None

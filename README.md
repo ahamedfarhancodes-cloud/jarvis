@@ -28,6 +28,12 @@ The script:
 
 Optional extras it may suggest: `sudo apt install playerctl gnome-screenshot`.
 
+The HUD window needs GTK and WebKit. The script stops and tells you if they're missing:
+
+```bash
+sudo apt install pkg-config python3-dev libgirepository-2.0-dev libcairo2-dev gir1.2-gtk-3.0 gir1.2-webkit2-4.1
+```
+
 Start it now, without logging out:
 
 ```bash
@@ -81,6 +87,9 @@ Some examples (say "hey Jarvis" first):
 
 - "What time is it?", "What's the weather?", "Brief me" (the news)
 - "Open VS Code", "Open github.com", "Volume up", "Take a screenshot"
+- Music, on YouTube: "Play believer", "Play songs by Arijit Singh", "Play music" (plays
+  `default_music`), "Play my playlist" (set `music_playlist_url` in config.local.yaml),
+  "Next song", "Pause", "Stop the music", and "Play" or "Resume" on its own to carry on
 - "Take a note: revise trees", "Remind me at 5 pm to call mom", "List my reminders"
 - "Open dsa notes", "List my shortcuts", "Read basic engineering notes", "Continue reading"
 - "Research quantum computing", "Build a to-do app"
@@ -96,6 +105,22 @@ Controlling Jarvis itself:
 Only one Jarvis runs at a time. If you start a second one, it notices and exits at once.
 
 Shutdown, restart, log out and deleting things need you to say **"confirm <action>"**.
+
+## The HUD
+
+A full-screen arc-reactor window opens when Jarvis starts: your notes as a to-do list and
+system stats on the left, clock, weather and headlines on the right, what you said and
+Jarvis's reply at the bottom, and the reactor in the middle shows what Jarvis is doing
+(dim = idle, bright = listening, fast spin = thinking, pulsing with the voice = speaking,
+red flash = error). The round buttons run the voice commands set in `hud_buttons` in
+`config.yaml`.
+
+- Say **"show HUD"**, **"hide HUD"** or **"HUD on top"**. The small x in the corner closes it.
+- On Windows it sits behind your other windows, like a live wallpaper (uses Edge WebView2,
+  already part of Windows 10). On Ubuntu it's a normal full-screen window.
+- Turn it off with `hud_enabled: false`. If it can't open, Jarvis still works by voice;
+  the reason is in `~/Jarvis/hud.log`.
+- To work on the design, open `jarvis/hud/hud.html?demo` in a browser: it fills in fake data.
 
 ## When something goes wrong
 

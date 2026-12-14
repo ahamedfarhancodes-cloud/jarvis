@@ -49,3 +49,33 @@ def weather(city: str, title: str) -> str:
     if abs(feels - temp) >= 2:
         sentence += f" It feels like {feels}."
     return sentence
+
+
+def _day_condition(day: dict) -> str:
+    """wttr.in gives 8 three-hourly readings a day; the one at noon (index 4) describes the day."""
+    hours = day.get("hourly") or [{}]
+    noon = hours[min(4, len(hours) - 1)]
+    return noon.get("weatherDesc", [{"value": ""}])[0]["value"].strip().lower()
+
+
+def forecast(city: str) -> dict:
+    """
+    For the HUD: the weather now and for the next 2 days.
+    {"city": "Chennai", "now": {"temp": 31, "feels": 35, "condition": "sunny"},
+     "days": [{"date": "2026-12-15", "max": 32, "min": 24, "condition": "light rain"}, ...]}
+    """
+    reply = requests.get(f"https://wttr.in/{quote(city)}?format=j1", timeout=10)
+    reply.raise_for_status()
+    data = reply.json()
+    now = data["current_condition"][0]
+    result = {
+        "city": city.title(),
+        "now": {"temp": int(now["temp_C"]), "feels": int(now["FeelsLikeC"]),
+                "condition": now["weatherDesc"][0]["value"].strip().lower()},
+        "days": [],
+    }
+    # data["weather"] is today, tomorrow and the day after: skip today.
+    for day in data["weather"][1:3]:
+        result["days"].append({"date": day["date"], "max": int(day["maxtempC"]),
+                               "min": int(day["mintempC"]), "condition": _day_condition(day)})
+    return result

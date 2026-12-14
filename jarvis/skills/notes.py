@@ -30,14 +30,21 @@ def take_note(text: str, title: str) -> str:
     return f"Noted, {title}."
 
 
-def read_notes(title: str) -> str:
+def note_texts() -> list[str]:
+    """Every note's text, oldest first, without the "- date time " part ([] if no notes).
+    The HUD shows these as its to-do list."""
     path = _notes_file()
     if not path.exists():
-        return f"You don't have any notes yet, {title}."
+        return []
     lines = path.read_text(encoding="utf-8").splitlines()
     notes = [line for line in lines if line.startswith("- ")]
+    # Each line is "- 2026-12-14 10:30 the note". Keep only "the note".
+    return [line.split(" ", 3)[3] for line in notes if len(line.split(" ", 3)) == 4]
+
+
+def read_notes(title: str) -> str:
+    notes = note_texts()
     if not notes:
         return f"You don't have any notes yet, {title}."
-    # Each line is "- 2026-12-14 10:30 the note". Drop the "- date time " part to speak it.
-    latest = [line.split(" ", 3)[3] for line in notes[-HOW_MANY_TO_READ:]]
+    latest = notes[-HOW_MANY_TO_READ:]
     return f"Your last {len(latest)} notes: " + "; ".join(latest) + "."

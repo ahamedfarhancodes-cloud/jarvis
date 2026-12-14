@@ -421,6 +421,30 @@ def describe_jobs(title: str) -> str:
     return " ".join(sentences)
 
 
+def job_lines() -> list[str]:
+    """
+    For the HUD's bottom strip: one short line per running background job,
+    e.g. ["Building todo-app... 2 min", "Researching solar panels... just started"].
+    """
+    lines = []
+    with _build_lock:
+        build = dict(_build)
+    if build["status"] == "running":
+        lines.append(f"Building {build['project']}... {_short_time(time.monotonic() - build['started'])}")
+    with _jobs_lock:
+        jobs = list(_jobs.values())
+    for job in jobs:
+        seconds = (datetime.now() - job["started"]).total_seconds()
+        lines.append(f"Researching {job['topic']}... {_short_time(seconds)}")
+    return lines
+
+
+def _short_time(seconds: float) -> str:
+    if seconds < 60:
+        return "just started"
+    return f"{int(seconds // 60)} min"
+
+
 def _minutes_ago(minutes: int) -> str:
     if minutes < 1:
         return "just now"

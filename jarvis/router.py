@@ -23,7 +23,8 @@ import re
 from jarvis import claude_bridge
 from jarvis.config import load_config
 from jarvis.logger import get_logger
-from jarvis.skills import location, notes, power, reminders, shortcuts, system, time_date, weather, web
+from jarvis.skills import (hud_control, location, music, notes, power, reminders, shortcuts,
+                           system, time_date, weather, web)
 
 log = get_logger(__name__)
 
@@ -75,6 +76,8 @@ PERCENT = r"(\d{1,3})(?: ?%| percent)?"
 # "reminder" as Whisper may write it: "remainder", "remind her", or a plural.
 REMINDER = r"(?:reminders?|remainders?|remind her)"
 REMINDERS = r"(?:reminders|remainders)"      # only a plural: "clear my reminders"
+# "HUD" as Whisper may write it: "hud", "h.u.d", "h u d", "heads up display".
+HUD = r"(?:the |my )?(?:hud|h\.? ?u\.? ?d\.?|heads?[ -]?up display)"
 DEVICE_WORDS = r"(?:louder|quieter|softer|brighter|dimmer|volume|brightness|mute|unmute)"
 # "make it ", "make the screen a bit ", or nothing; then the comparison word.
 MAKE_IT = r"(?:make (?:it|the screen|the sound|the volume) )?(?:a (?:bit|little) |much )?"
@@ -146,6 +149,14 @@ ROUTES = [
     (r"delete (?:the |my |this )?(?:current |active )?project",
      lambda m, t: claude_bridge.delete_project(t)),
 
+    # --- the HUD window (before "open <app>", so "open the HUD" isn't an app) ---
+    (rf"(?:show|open|bring back|start)(?: me)? {HUD}(?: again)?",
+     lambda m, t: hud_control.show(t)),
+    (rf"(?:hide|close|minimi[sz]e) {HUD}",
+     lambda m, t: hud_control.hide(t)),
+    (rf"{HUD} (?:on top|in front|to (?:the )?front)|(?:put|bring|keep) {HUD} (?:on top|in front|to (?:the )?front)",
+     lambda m, t: hud_control.on_top(t)),
+
     # --- websites, search and YouTube (before "open <app>" and plain "play") ---
     (r"(?:open|go to|launch) ([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|in|io|dev|ai|edu|co))",
      lambda m, t: web.open_site(m.group(1), t)),
@@ -187,12 +198,26 @@ ROUTES = [
     (rf"(?:set |change |turn )?(?:the )?brightness (?:to |at )?{PERCENT}",
      lambda m, t: system.brightness_set(m.group(1), t)),
 
-    # --- music ---
-    (r"(?:play|resume)(?: the)?(?: music| song)?", lambda m, t: system.media("play", t)),
-    (r"pause(?: the)?(?: music| song)?", lambda m, t: system.media("pause", t)),
-    (r"(?:next|skip)(?: the)?(?: song| track)?", lambda m, t: system.media("next", t)),
-    (r"(?:previous|go back)(?: the)?(?: song| track)?|last (?:song|track)",
+    # --- music: YouTube by default (music.py); the media keys for pause/next/previous ---
+    # "play" or "resume" ALONE is the media key (carry on with what was paused).
+    (r"play|resume(?: the)?(?: music| song| video)?|resume playing|unpause(?: the)?(?: music| song)?",
+     lambda m, t: system.media("play", t)),
+    (r"(?:pause|stop)(?: the| this)?(?: music| song| video)|pause",
+     lambda m, t: system.media("pause", t)),
+    (r"(?:play )?(?:the )?next (?:song|track)|next|(?:skip|next)(?: the| this)?(?: song| track)?",
+     lambda m, t: system.media("next", t)),
+    (r"(?:play )?(?:the )?previous(?: song| track)?|go back(?: a)?(?: song| track)?|(?:play )?(?:the )?last (?:song|track)",
      lambda m, t: system.media("previous", t)),
+    (r"play (?:my|the) playlist|open my playlist|play (?:my|the) (?:music )?playlist",
+     lambda m, t: music.play_playlist(t)),
+    # No song named: default_music from config.yaml.
+    (r"play(?: me)?(?: some| the)? (?:music|songs?)|play something|play a song|put on (?:some )?music",
+     lambda m, t: music.play_default(t)),
+    (r"play(?: me)?(?: some)? (?:songs|music) (?:by|from) (.+)",
+     lambda m, t: music.play_songs_by(m.group(1), t)),
+    # Anything else after "play" is a song or an artist: first YouTube result.
+    (r"play(?: me)? (.+)",
+     lambda m, t: music.play_song(m.group(1), t)),
 
     # --- screenshot ---
     (r"(?:take )?(?:a )?screen ?shot", lambda m, t: system.screenshot(t)),

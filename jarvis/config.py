@@ -30,7 +30,8 @@ DEFAULTS = {
     "user_title": "sir",
     "wake_threshold": 0.5,
     "whisper_model": "base.en",
-    "whisper_prompt": "Jarvis, VS Code, YouTube, Ubuntu, Claude, to-do list, todo app, reminder.",
+    "whisper_prompt": ("Jarvis, VS Code, YouTube, Ubuntu, Claude, HUD, to-do list, todo app, reminder, "
+                       "play, song, playlist, lo-fi."),
     "voice": "en-GB-RyanNeural",
     "projects_dir": "~/JarvisProjects",
     "build_sandbox": True,
@@ -43,6 +44,18 @@ DEFAULTS = {
     "briefing_enabled": True,
     "briefing_words": 700,
     "tech_topics": ["artificial intelligence", "programming", "open source", "developer tools"],
+    "default_music": "lofi hip hop mix",   # "play music" with no song named plays this on YouTube
+    "music_playlist_url": "",              # "play my playlist" opens this link (set it in config.local.yaml)
+    "hud_enabled": True,        # open the arc-reactor HUD window at start-up
+    # Each HUD button runs the voice command written next to it.
+    "hud_buttons": {
+        "Apps": "list my shortcuts",
+        "Docs": "open my last report",
+        "Code": "open vs code",
+        "News": "brief me",
+        "Notes": "read my notes",
+        "Music": "play music",
+    },
 }
 
 # Which settings are folders (create them) and which are files (create their parent folder).

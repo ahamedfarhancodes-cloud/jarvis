@@ -19,8 +19,13 @@ How it works (two threads working together):
 So sentence 1 starts playing while sentence 2 is still being made.
 Each sentence becomes an audio file made by edge-tts (online, nice voice).
 If edge-tts fails (e.g. no internet) we switch to pyttsx3 (offline, robotic)
-for the rest of the text. pyttsx3 also writes a file, so pygame plays
-everything and stop_speaking() works the same for both voices.
+for the rest of the text. pyttsx3 also writes a file, so both voices are
+played the same way and stop_speaking() works the same for both.
+
+Playing a file: miniaudio decodes the mp3 (or wav) into numbers, and a
+sounddevice output stream feeds them to the speakers, one small block at a
+time. For each block we also measure how loud it is (RMS) and send that to the
+HUD about 30 times a second, so the arc reactor pulses with the voice.
 """
 
 import asyncio
@@ -34,11 +39,13 @@ import time
 from pathlib import Path
 
 import edge_tts
+import miniaudio
 import numpy as np
-import pygame
 import pyttsx3
+import sounddevice as sd
 
 from jarvis.config import load_config
+from jarvis.hud import hud
 from jarvis.logger import get_logger
 from jarvis.os_helper import prepare_thread_for_offline_voice
 
@@ -52,7 +59,6 @@ POLL_SECONDS = 0.03          # how often the player checks "should I stop?" (30 
 _stop_flag = threading.Event()
 # Only one speak() may run at a time, otherwise two voices would overlap.
 _speak_lock = threading.Lock()
-_mixer_ready = False
 
 # Put on the queue by the generator to say "no more sentences".
 _DONE = None
@@ -68,18 +74,22 @@ _recent_lock = threading.Lock()
 
 # ---------- small helpers ----------
 
-MIXER_RATE = 44_100   # samples per second for playback (CD quality)
+CHANNELS = 2              # stereo: the same voice in both speakers
+BLOCKS_PER_SECOND = 50    # the speakers ask for audio in 20 ms blocks
+
+# The HUD's voice meter.
+LEVEL_SENDS_PER_SECOND = 30
+LEVEL_GAIN = 4.0          # speech RMS is about 0.03-0.25, so x4 spreads it over 0..1
+LEVEL_RISE = 0.5          # smoothing: jump up quickly when the voice gets louder...
+LEVEL_FALL = 0.15         # ...and fall back slowly, so the pulse doesn't flicker
 
 
-def _init_mixer() -> None:
-    """Start pygame's audio mixer the first time we need it."""
-    global _mixer_ready
-    if not _mixer_ready:
-        # Fix the format (44.1 kHz, 16-bit, stereo) so play_chime() knows
-        # exactly what kind of numbers to build. mp3/wav files are converted
-        # to this automatically.
-        pygame.mixer.init(frequency=MIXER_RATE, size=-16, channels=2)
-        _mixer_ready = True
+def _output_rate() -> int:
+    """
+    The speakers' own sample rate (usually 44100 or 48000). Audio is converted to
+    it while decoding, because some sound cards refuse other rates (edge-tts is 24000).
+    """
+    return int(sd.query_devices(kind="output")["default_samplerate"])
 
 
 def split_sentences(text: str) -> list[str]:
@@ -152,20 +162,77 @@ def _generate_audio(sentences: list[str], folder: Path, out: queue.Queue,
 
 # ---------- playback ----------
 
+def _decode(path: Path, rate: int) -> np.ndarray:
+    """mp3 or wav file -> float samples between -1 and 1, shape (frames, CHANNELS)."""
+    decoded = miniaudio.decode_file(str(path), output_format=miniaudio.SampleFormat.FLOAT32,
+                                    nchannels=CHANNELS, sample_rate=rate)
+    # decoded.samples is one long list: left, right, left, right, ...
+    # reshape() pairs them up into rows of [left, right].
+    return np.frombuffer(decoded.samples, dtype=np.float32).reshape(-1, CHANNELS)
+
+
+def smooth_level(previous: float, rms: float) -> float:
+    """Next value of the HUD's voice meter (0..1), given this block's loudness."""
+    target = min(1.0, rms * LEVEL_GAIN)
+    speed = LEVEL_RISE if target > previous else LEVEL_FALL
+    return previous + (target - previous) * speed
+
+
+class _Player:
+    """
+    Feeds one decoded sentence to the speakers. sounddevice calls callback()
+    from its own audio thread whenever the speakers need the next block.
+    """
+
+    def __init__(self, samples: np.ndarray):
+        self.samples = samples
+        self.position = 0              # how many frames have been played so far
+        self.level = 0.0               # the smoothed loudness sent to the HUD
+        self.last_sent = 0.0
+        self.done = threading.Event()  # set by sounddevice when the stream has stopped
+
+    def callback(self, outdata, frames, time_info, status) -> None:
+        # Must be quick and must not wait for anything: the speakers are waiting.
+        if _stop_flag.is_set():
+            outdata.fill(0)
+            raise sd.CallbackStop      # stop_speaking(): no more sound
+        block = self.samples[self.position:self.position + frames]
+        count = len(block)
+        outdata[:count] = block
+        outdata[count:] = 0            # the last block is usually short: pad with silence
+        self.position += count
+        self._measure(block)
+        if count < frames:
+            raise sd.CallbackStop      # that was the end of the sentence
+
+    def _measure(self, block: np.ndarray) -> None:
+        """RMS loudness of this block, smoothed, sent to the HUD ~30 times a second."""
+        rms = float(np.sqrt(np.mean(np.square(block)))) if len(block) else 0.0
+        self.level = smooth_level(self.level, rms)
+        now = time.monotonic()
+        if now - self.last_sent >= 1 / LEVEL_SENDS_PER_SECOND:
+            self.last_sent = now
+            hud.set_level(self.level)  # only puts it on a queue: quick
+
+
 def _play_file(path: Path) -> bool:
     """Play one audio file. Returns False if stop_speaking() cut it off."""
-    pygame.mixer.music.load(str(path))
-    pygame.mixer.music.play()
-    finished = True
-    while pygame.mixer.music.get_busy():
-        if _stop_flag.is_set():
-            pygame.mixer.music.stop()
-            finished = False
-            break
-        time.sleep(POLL_SECONDS)
-    # unload() releases the file. Windows won't let us delete a file that's still open.
-    pygame.mixer.music.unload()
-    return finished
+    rate = _output_rate()
+    player = _Player(_decode(path, rate))
+    stream = sd.OutputStream(samplerate=rate, channels=CHANNELS, dtype="float32",
+                             blocksize=rate // BLOCKS_PER_SECOND,
+                             callback=player.callback, finished_callback=player.done.set)
+    try:
+        with stream:   # starts the stream now, and closes it at the end
+            while not player.done.wait(POLL_SECONDS):
+                if _stop_flag.is_set():
+                    # abort() throws away the audio already queued for the speakers,
+                    # so the voice stops at once (stop() would play it out first).
+                    stream.abort()
+                    break
+    finally:
+        hud.set_level(0)
+    return not _stop_flag.is_set() and player.position >= len(player.samples)
 
 
 def speak(text: str) -> int:
@@ -189,8 +256,10 @@ def speak(text: str) -> int:
         files: queue.Queue = queue.Queue()
         worker = None
         cancel = threading.Event()
+        previous_state = hud.current_state()
+        hud.set_state("speaking")
+        hud.set_transcript(jarvis=text)
         try:
-            _init_mixer()
             worker = threading.Thread(target=_generate_audio,
                                       args=(sentences, folder, files, cancel), daemon=True)
             worker.start()
@@ -212,6 +281,7 @@ def speak(text: str) -> int:
             # because talking is exactly the thing that just failed.
             log.exception("speak() failed for text: %r", text)
         finally:
+            hud.set_state(previous_state)
             said[1] = time.monotonic()   # finished: remember it for OWN_VOICE_SECONDS more
             cancel.set()  # tell the generator to stop making more audio
             # If we were stopped, the generator may still be busy making a sentence
@@ -272,10 +342,7 @@ def is_speaking() -> bool:
 
 # ---------- the "I'm listening" chime ----------
 
-_chime = None   # the pygame Sound, built the first time it's needed
-
-
-def _make_chime():
+def _make_chime(rate: int) -> np.ndarray:
     """
     Build a two-note chime (880 Hz then 1320 Hz, a rising "ding-ding") from
     sine waves. No sound file needed.
@@ -283,26 +350,22 @@ def _make_chime():
     notes = [(880, 0.09), (1320, 0.12)]   # (frequency in Hz, length in seconds)
     pieces = []
     for hz, seconds in notes:
-        t = np.arange(int(MIXER_RATE * seconds)) / MIXER_RATE   # time of each sample
+        t = np.arange(int(rate * seconds)) / rate   # time of each sample
         wave = np.sin(2 * np.pi * hz * t)
         # Fade in and out over 10 ms. A sound that starts or stops suddenly
         # makes an audible "click".
         fade = np.minimum(1.0, np.minimum(t, seconds - t) / 0.01)
         pieces.append(wave * fade)
     wave = np.concatenate(pieces) * 0.3                 # 30% volume: a chime, not an alarm
-    samples = (wave * 32767).astype(np.int16)           # -1..1 -> 16-bit numbers
-    stereo = np.column_stack([samples, samples])        # same sound in both speakers
-    return pygame.sndarray.make_sound(np.ascontiguousarray(stereo))
+    stereo = np.column_stack([wave, wave])              # same sound in both speakers
+    return stereo.astype(np.float32)
 
 
 def play_chime() -> None:
     """Play the chime and wait for it to finish (about 0.2 s). Never raises."""
-    global _chime
     try:
-        _init_mixer()
-        if _chime is None:
-            _chime = _make_chime()
-        _chime.play()
-        time.sleep(_chime.get_length())
+        rate = _output_rate()
+        sd.play(_make_chime(rate), rate)
+        sd.wait()
     except Exception:
         log.exception("could not play chime")

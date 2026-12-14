@@ -18,7 +18,10 @@ Every session must follow the rules below.
    Anything it doesn't match goes to Claude Code via `claude -p` (`claude_bridge.py`),
    using the owner's Pro login. No API key, no `anthropic` SDK.
 4. **Voice** (`speech.py`): `edge-tts` with voice `en-GB-RyanNeural`; `pyttsx3` is the offline fallback.
-   Audio is played with `pygame` so playback can be stopped mid-sentence.
+   Audio is decoded with `miniaudio` and played through a `sounddevice` output stream, so playback
+   can be stopped mid-sentence and its loudness drives the HUD.
+5. **HUD** (`jarvis/hud/`): `hud.html` shown by pywebview in its own process (`hud.py`);
+   `panels.py` feeds its panels. Jarvis must keep working by voice if the HUD is closed or fails.
 
 ## Claude modes (claude_bridge.py)
 - **ask**: short spoken answer; web search is allowed.

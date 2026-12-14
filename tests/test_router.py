@@ -161,7 +161,10 @@ def test_play_on_youtube_falls_back_to_results(calls, monkeypatch):
     ("Brightness up", ("set_brightness", 60)),          # fake brightness is 50
     ("Dim the screen", ("set_brightness", 40)),
     ("Set brightness to 30 percent", ("set_brightness", 30)),
-    ("Play music", ("media", "play")),
+    ("Play", ("media", "play")),
+    ("Resume.", ("media", "play")),
+    ("Stop the music", ("media", "pause")),
+    ("Skip this song", ("media", "next")),
     ("Pause.", ("media", "pause")),
     ("Next song", ("media", "next")),
     ("Previous track", ("media", "previous")),
@@ -449,3 +452,83 @@ def test_skill_error_gives_short_sorry(calls, monkeypatch):
 ])
 def test_is_confirmation(reply, action, ok):
     assert confirm.is_confirmation(reply, action) is ok
+
+
+# ---------- music: YouTube by default ----------
+
+@pytest.fixture
+def youtube(calls, monkeypatch):
+    """Fake YouTube: every search finds the same video. Returns the list of searches."""
+    searched = []
+
+    def fake_play(song, title):
+        searched.append(song)
+        return f"Playing {song} on YouTube, {title}."
+    monkeypatch.setattr(web, "play_on_youtube", fake_play)
+    return searched
+
+
+@pytest.mark.parametrize("text, searched", [
+    ("Play Believer.", "believer"),
+    ("Play believer by imagine dragons", "believer by imagine dragons"),
+    ("play me some arijit singh", "some arijit singh"),
+    ("Play songs by Arijit Singh", "arijit singh songs"),
+    ("Jarvis, play shape of you please", "shape of you"),
+])
+def test_play_song_uses_youtube(text, searched, youtube, calls):
+    assert router.handle(text).startswith("Playing")
+    assert youtube == [searched]
+    assert calls == []                      # no media key pressed
+
+
+@pytest.mark.parametrize("text", ["Play music", "play some music", "Play a song", "play something"])
+def test_play_music_plays_default(text, youtube, monkeypatch):
+    monkeypatch.setattr(router, "load_config", lambda: {"user_title": "sir"})
+    from jarvis.skills import music
+    monkeypatch.setattr(music, "load_config", lambda: {"default_music": "lofi hip hop mix"})
+    router.handle(text)
+    assert youtube == ["lofi hip hop mix"]
+
+
+def test_play_on_youtube_still_works(youtube):
+    router.handle("play believer on youtube")
+    assert youtube == ["believer"]
+
+
+def test_playlist_not_set(calls, monkeypatch):
+    from jarvis.skills import music
+    monkeypatch.setattr(music, "load_config", lambda: {"music_playlist_url": ""})
+    reply = router.handle("Play my playlist.")
+    assert "music_playlist_url" in reply
+    assert calls == []
+
+
+def test_playlist_opens_link(calls, monkeypatch):
+    from jarvis.skills import music
+    url = "https://www.youtube.com/playlist?list=PL123"
+    monkeypatch.setattr(music, "load_config", lambda: {"music_playlist_url": url})
+    monkeypatch.setattr(music.webbrowser, "open", lambda link: calls.append(("browser", link)))
+    assert router.handle("play my playlist") == "Playing your playlist, sir."
+    assert calls == [("browser", url)]
+
+
+@pytest.mark.parametrize("text, action", [
+    ("Next song", "next"),
+    ("skip this song", "next"),
+    ("Skip", "next"),
+    ("play the next song", "next"),
+    ("Previous song", "previous"),
+    ("Pause", "pause"),
+    ("pause the music", "pause"),
+    ("stop the music", "pause"),
+    ("stop this song", "pause"),
+])
+def test_media_keys(text, action, calls, youtube):
+    router.handle(text)
+    assert calls == [("media", action)]
+    assert youtube == []
+
+
+def test_hud_music_button_plays_music():
+    from jarvis.config import DEFAULTS
+    assert DEFAULTS["hud_buttons"]["Music"] == "play music"

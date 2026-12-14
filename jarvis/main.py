@@ -20,6 +20,12 @@ so they never talk over a reply, the briefing, or a recording.
 Interrupting: if "hey jarvis" is heard while Jarvis is talking, Jarvis stops
 mid-sentence and listens for a new command.
 
+The HUD (jarvis/hud): a full-screen arc-reactor window opened at start-up
+(hud_enabled in config.yaml). The main loop tells it what Jarvis is doing
+(idle, listening, thinking, speaking, error) and runs the HUD's buttons the
+same way as the voice commands in hud_buttons. If the HUD can't open, or you
+close it, nothing else changes: Jarvis still works by voice.
+
 Controlling Jarvis itself:
     "go to sleep"       ignore everything for sleep_minutes (30), except "hey jarvis, wake up"
     "restart yourself"  start a fresh copy and exit (e.g. after you change the code)
@@ -65,6 +71,7 @@ from datetime import datetime   # noqa: E402
 import psutil      # noqa: E402
 
 from jarvis import announcements, audio_in, claude_bridge, news, os_helper, router, speech  # noqa: E402
+from jarvis.hud import hud, panels                                     # noqa: E402
 from jarvis.config import load_config                                  # noqa: E402
 from jarvis.logger import LOG_FILE, get_logger                         # noqa: E402
 from jarvis.skills import location, reminders, time_date, weather      # noqa: E402
@@ -153,8 +160,10 @@ def control_jarvis(action: str, title: str) -> None:
 
 def handle_while_asleep(title: str) -> None:
     """ "hey jarvis" while asleep: only "wake up" counts; anything else is ignored."""
+    hud.set_state("listening")
     text = audio_in.record_command(chime=True)
     audio_in.wake_event.clear()
+    hud.set_state("idle")
     if router.lifecycle_command(text) == "wake":
         _asleep_until[0] = None
         log.info("woken up by voice")
@@ -183,6 +192,7 @@ def respond(text: str, title: str) -> None:
 
 def handle_command(title: str) -> None:
     """Chime, listen for one command, and respond."""
+    hud.set_state("listening")
     text = audio_in.record_command(chime=True)   # plays the chime, then records
     # If "hey jarvis" was heard while we were recording, that was part of
     # the command (or the tail of the first one), not a new request.
@@ -190,12 +200,37 @@ def handle_command(title: str) -> None:
 
     if not text and audio_in.last_was_own_voice:
         return   # the microphone heard Jarvis itself: nothing to answer
+    hud.set_state("thinking")
+    hud.set_transcript(you=text or "(didn't catch that)", jarvis="")
     if not text:
         speech.speak(f"Sorry {title}, I didn't catch that.")
     elif is_cancel(text):
         speech.speak("Okay.")
     else:
         respond(text, title)
+
+
+def handle_button(name: str, cfg: dict) -> None:
+    """A HUD button was clicked: run the voice command it stands for (hud_buttons)."""
+    title = cfg["user_title"]
+    command = cfg["hud_buttons"].get(name)
+    if not command:
+        log.warning("HUD button %r has no command in hud_buttons", name)
+        return
+    log.info("HUD button %s: %r", name, command)
+    hud.set_state("thinking")
+    hud.set_transcript(you=f"[{name}] {command}", jarvis="")
+    respond(command, title)
+
+
+def start_hud(cfg: dict) -> None:
+    """Open the HUD window and start feeding its panels. Never raises."""
+    if not cfg["hud_enabled"]:
+        return
+    if hud.start():
+        panels.start()
+    else:
+        print("The HUD window couldn't open; Jarvis works by voice anyway (see ~/Jarvis/hud.log).")
 
 
 # ---------- the start-up greeting ----------
@@ -288,6 +323,19 @@ def startup_greeting(cfg: dict) -> None:
         log.exception("start-up greeting failed")
 
 
+def run_safely(action, title: str) -> None:
+    """Run one command. Never crash: flash the HUD red, say one short sentence,
+    and put the details in the log. Back to idle afterwards."""
+    try:
+        action()
+    except Exception:
+        log.exception("command failed")
+        hud.set_state("error")
+        speech.speak(f"Sorry {title}, something went wrong.")
+    finally:
+        hud.set_state("idle")
+
+
 def restart_command() -> list[str]:
     """How to start a fresh copy: the same Python (python or pythonw), told it's a restart."""
     return [sys.executable, "-m", "jarvis.main", "--restarted"]
@@ -309,6 +357,7 @@ def main() -> None:
     restart = False
 
     try:
+        start_hud(cfg)   # first, so the window is up while the models load
         print("Loading speech model...")
         audio_in.load_model()
         audio_in.start_microphone()
@@ -331,17 +380,15 @@ def main() -> None:
                 # Asleep: they wait (they stay in reminders.json until said).
                 if not is_asleep():
                     announcements.speak_pending(title)
+                    button = hud.next_button()
+                    if button:
+                        run_safely(lambda: handle_button(button, cfg), title)
                 continue
             audio_in.wake_event.clear()
-            try:
-                if is_asleep():
-                    handle_while_asleep(title)
-                else:
-                    handle_command(title)
-            except Exception:
-                # Never crash: one short sentence out loud, details in the log.
-                log.exception("command failed")
-                speech.speak(f"Sorry {title}, something went wrong.")
+            if is_asleep():
+                run_safely(lambda: handle_while_asleep(title), title)
+            else:
+                run_safely(lambda: handle_command(title), title)
 
     except StopJarvis as stop:
         restart = stop.restart
@@ -350,6 +397,7 @@ def main() -> None:
     finally:
         # Runs on quit, restart, Ctrl+C and any unexpected error: release the microphone.
         speech.stop_speaking()
+        hud.stop()
         audio_in.stop_wake_word()
         audio_in.stop_microphone()
         os_helper.release_single_instance()

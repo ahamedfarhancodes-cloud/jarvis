@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Jarvis HUD</title>
+<!--
+  hud.html - the Jarvis HUD. One file, no libraries, no internet needed.
+
+  Python (jarvis/hud/hud.py) sends updates by calling:
+      hud.receive([ {type: "state", state: "thinking"},
+                    {type: "level", level: 0.4},
+                    {type: "transcript", you: "...", jarvis: "..."},
+                    {type: "panel", name: "stats", data: {...}} ])
+  The buttons call Python with:  window.pywebview.api.button("Notes")
+
+  To try it in a normal browser, open  hud.html?demo  : it makes up data
+  and cycles through the states.
+-->
+<style>
+  :root {
+    --cyan: #3fe8ff;
+    --cyan-dim: rgba(63, 232, 255, 0.35);
+    --cyan-faint: rgba(63, 232, 255, 0.12);
+    --red: #ff3b4e;
+    --text: #bff6ff;
+    /* Everything is sized from the screen, so it fits any monitor. */
+    --gap: clamp(10px, 1.4vmin, 24px);
+    --font: clamp(11px, 1.35vmin, 18px);
+    --mono: "Consolas", "Ubuntu Mono", "DejaVu Sans Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #000; color: var(--text);
+    font-family: "Segoe UI", "Ubuntu", "Cantarell", "DejaVu Sans", sans-serif;
+    font-size: var(--font);
+    user-select: none; cursor: default;
+  }
+  body {
+    /* A faint blue glow behind the reactor and a fine grid, like a screen. */
+    background:
+      radial-gradient(ellipse at 50% 45%, rgba(20, 90, 120, 0.35), transparent 60%),
+      linear-gradient(rgba(63, 232, 255, 0.035) 1px, transparent 1px) 0 0 / 4vmin 4vmin,
+      linear-gradient(90deg, rgba(63, 232, 255, 0.035) 1px, transparent 1px) 0 0 / 4vmin 4vmin,
+      #000;
+  }
+
+  /* ---------- layout: left panel | reactor | right panel, strip at the bottom ---------- */
+  #layout {
+    position: absolute; inset: 0;
+    display: grid;
+    grid-template-columns: minmax(220px, 23vw) 1fr minmax(220px, 23vw);
+    grid-template-rows: 1fr auto;
+    gap: var(--gap); padding: var(--gap);
+  }
+  #left  { grid-column: 1; grid-row: 1; }
+  #centre { grid-column: 2; grid-row: 1; position: relative; min-height: 0; }
+  #right { grid-column: 3; grid-row: 1; }
+  #bottom { grid-column: 1 / 4; grid-row: 2; }
+  .column { display: flex; flex-direction: column; gap: var(--gap); min-height: 0; }
+
+  /* ---------- panels: thin cyan frame with corner brackets ---------- */
+  .panel {
+    position: relative;
+    padding: calc(var(--gap) * 0.9) var(--gap);
+    border: 1px solid var(--cyan-faint);
+    background: linear-gradient(180deg, rgba(10, 40, 55, 0.45), rgba(0, 10, 15, 0.35));
+    box-shadow: inset 0 0 20px rgba(63, 232, 255, 0.05);
+    min-height: 0; overflow: hidden;
+  }
+  .panel::before, .panel::after {
+    content: ""; position: absolute; width: 14px; height: 14px;
+    border: 2px solid var(--cyan); opacity: 0.8;
+  }
+  .panel::before { top: -1px; left: -1px; border-right: none; border-bottom: none; }
+  .panel::after { bottom: -1px; right: -1px; border-left: none; border-top: none; }
+  .panel.grow { flex: 1; }
+  h2 {
+    margin: 0 0 0.7em; font-size: 0.85em; font-weight: 600;
+    letter-spacing: 0.25em; text-transform: uppercase; color: var(--cyan);
+    text-shadow: 0 0 8px var(--cyan-dim);
+    display: flex; justify-content: space-between; align-items: baseline;
+  }
+  h2 small { font-weight: 400; letter-spacing: 0.1em; color: var(--cyan-dim); font-size: 0.85em; }
+  .muted { color: rgba(191, 246, 255, 0.45); }
+
+  /* ---------- to-do list ---------- */
+  #todo { list-style: none; margin: 0; padding: 0; }
+  #todo li {
+    padding: 0.35em 0 0.35em 1.3em; position: relative;
+    border-bottom: 1px solid rgba(63, 232, 255, 0.07);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  #todo li::before {
+    content: ""; position: absolute; left: 0.1em; top: 0.75em;
+    width: 0.55em; height: 0.55em; border: 1px solid var(--cyan); transform: rotate(45deg);
+  }
+
+  /* ---------- system stats: label, bar, number ---------- */
+  .stat { display: grid; grid-template-columns: 4.6em 1fr 3.2em; align-items: center;
+          gap: 0.7em; margin: 0.55em 0; font-family: var(--mono); }
+  .stat .label { letter-spacing: 0.12em; color: var(--cyan-dim); }
+  .stat .value { text-align: right; }
+  .bar { height: 0.5em; background: rgba(63, 232, 255, 0.08); position: relative; overflow: hidden; }
+  .bar i {
+    position: absolute; inset: 0 auto 0 0; width: 0%;
+    background: linear-gradient(90deg, rgba(63, 232, 255, 0.3), var(--cyan));
+    box-shadow: 0 0 8px var(--cyan); transition: width 0.8s ease;
+  }
+  .bar i.hot { background: linear-gradient(90deg, rgba(255, 59, 78, 0.3), var(--red)); box-shadow: 0 0 8px var(--red); }
+  #wifi { margin-top: 0.9em; display: flex; align-items: center; gap: 0.7em; font-family: var(--mono); }
+  #wifi .signal { display: flex; align-items: flex-end; gap: 2px; height: 1em; }
+  #wifi .signal b { width: 0.3em; background: var(--cyan-faint); }
+  #wifi .signal b.on { background: var(--cyan); box-shadow: 0 0 5px var(--cyan); }
+  #wifi-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  /* ---------- clock, weather, news ---------- */
+  #clock { font-family: var(--mono); font-size: 3.6em; line-height: 1; color: #e8fdff;
+           text-shadow: 0 0 18px var(--cyan); letter-spacing: 0.04em; }
+  #clock small { font-size: 0.4em; color: var(--cyan); margin-left: 0.2em; }
+  #date { margin-top: 0.45em; letter-spacing: 0.2em; text-transform: uppercase; color: var(--cyan); }
+  #weather-now { display: flex; align-items: baseline; gap: 0.6em; }
+  #weather-temp { font-family: var(--mono); font-size: 2.6em; color: #e8fdff; text-shadow: 0 0 12px var(--cyan); }
+  #weather-cond { text-transform: capitalize; }
+  .day { display: grid; grid-template-columns: 4em 1fr auto; gap: 0.6em; margin-top: 0.5em;
+         padding-top: 0.5em; border-top: 1px solid rgba(63, 232, 255, 0.07); }
+  .day .when { color: var(--cyan); letter-spacing: 0.1em; text-transform: uppercase; }
+  .day .cond { text-transform: capitalize; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .day .temps { font-family: var(--mono); }
+  #news { list-style: none; margin: 0; padding: 0; counter-reset: n; }
+  #news li { counter-increment: n; position: relative; padding: 0.4em 0 0.4em 1.8em; line-height: 1.3;
+             border-bottom: 1px solid rgba(63, 232, 255, 0.07); }
+  #news li::before { content: "0" counter(n); position: absolute; left: 0; font-family: var(--mono); color: var(--cyan); }
+  #news .source { display: block; font-size: 0.8em; color: var(--cyan-dim); }
+
+  /* ---------- the reactor and its buttons ---------- */
+  #reactor { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .orbit-button {
+    position: absolute; transform: translate(-50%, -50%);
+    width: var(--button-size, 70px); height: var(--button-size, 70px);
+    border-radius: 50%; border: 1px solid var(--cyan-dim);
+    background: radial-gradient(circle, rgba(63, 232, 255, 0.18), rgba(0, 20, 30, 0.85) 70%);
+    color: var(--text); font: inherit; font-size: calc(var(--button-size, 70px) * 0.19);
+    letter-spacing: 0.12em; text-transform: uppercase; cursor: pointer;
+    box-shadow: 0 0 12px rgba(63, 232, 255, 0.25), inset 0 0 10px rgba(63, 232, 255, 0.2);
+    transition: box-shadow 0.2s, border-color 0.2s, transform 0.15s;
+  }
+  .orbit-button::after {   /* a thin ring just outside the button */
+    content: ""; position: absolute; inset: -6px; border-radius: 50%;
+    border: 1px dashed rgba(63, 232, 255, 0.25);
+  }
+  .orbit-button:hover { border-color: var(--cyan); box-shadow: 0 0 22px var(--cyan), inset 0 0 14px rgba(63, 232, 255, 0.4); }
+  .orbit-button:active, .orbit-button.pressed { transform: translate(-50%, -50%) scale(0.92); }
+  #state-label {
+    position: absolute; left: 50%; transform: translateX(-50%);
+    letter-spacing: 0.5em; font-size: 0.9em; color: var(--cyan); text-shadow: 0 0 8px var(--cyan);
+  }
+
+  /* ---------- bottom strip: transcript and Claude jobs ---------- */
+  /* Same width as the right column above, so the edges line up. */
+  #bottom { display: grid; grid-template-columns: 1fr minmax(220px, 23vw); gap: var(--gap); }
+  .line { display: flex; gap: 0.8em; margin: 0.25em 0; white-space: nowrap; overflow: hidden; }
+  .line .who { flex: none; width: 5.5em; letter-spacing: 0.2em; color: var(--cyan); }
+  .line .said { overflow: hidden; text-overflow: ellipsis; }
+  #jobs { list-style: none; margin: 0; padding: 0; font-family: var(--mono); }
+  #jobs li { margin: 0.25em 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #jobs li::before { content: "\25B8  "; color: var(--cyan); }
+  #jobs li.running { animation: blink 1.6s ease-in-out infinite; }
+  @keyframes blink { 50% { opacity: 0.55; } }
+
+  #close {
+    position: absolute; top: 4px; right: 8px; z-index: 5;
+    background: none; border: none; color: var(--cyan-dim); font-size: 18px; cursor: pointer;
+  }
+  #close:hover { color: var(--red); }
+  /* Red wash over everything for the "error" flash. */
+  #error-flash { position: absolute; inset: 0; pointer-events: none; opacity: 0;
+                 background: radial-gradient(ellipse at center, rgba(255, 30, 50, 0.25), rgba(255, 30, 50, 0.05) 70%); }
+</style>
+</head>
+<body>
+<button id="close" title="Close the HUD (say 'show HUD' to bring it back)">&#x2715;</button>
+
+<div id="layout">
+  <div id="left" class="column">
+    <section class="panel grow">
+      <h2>To-do <small id="todo-count"></small></h2>
+      <ul id="todo"><li class="muted">No notes yet</li></ul>
+    </section>
+    <section class="panel">
+      <h2>System</h2>
+      <div class="stat"><span class="label">CPU</span><div class="bar"><i id="cpu-bar"></i></div><span class="value" id="cpu">--</span></div>
+      <div class="stat"><span class="label">RAM</span><div class="bar"><i id="ram-bar"></i></div><span class="value" id="ram">--</span></div>
+      <div class="stat"><span class="label">DISK</span><div class="bar"><i id="disk-bar"></i></div><span class="value" id="disk">--</span></div>
+      <div class="stat"><span class="label" id="battery-label">BATT</span><div class="bar"><i id="battery-bar"></i></div><span class="value" id="battery">--</span></div>
+      <div id="wifi">
+        <span class="signal" id="wifi-signal"><b style="height:25%"></b><b style="height:50%"></b><b style="height:75%"></b><b style="height:100%"></b></span>
+        <span id="wifi-name" class="muted">Wi-Fi off</span>
+      </div>
+    </section>
+  </div>
+
+  <div id="centre">
+    <canvas id="reactor"></canvas>
+    <div id="state-label">IDLE</div>
+    <!-- The six buttons; placed around the outer ring by placeButtons(). -->
+    <button class="orbit-button" data-name="Apps">Apps</button>
+    <button class="orbit-button" data-name="Docs">Docs</button>
+    <button class="orbit-button" data-name="Code">Code</button>
+    <button class="orbit-button" data-name="News">News</button>
+    <button class="orbit-button" data-name="Notes">Notes</button>
+    <button class="orbit-button" data-name="Music">Music</button>
+  </div>
+
+  <div id="right" class="column">
+    <section class="panel">
+      <div id="clock">--:--<small>--</small></div>
+      <div id="date">&nbsp;</div>
+    </section>
+    <section class="panel">
+      <h2>Weather <small id="weather-city"></small></h2>
+      <div id="weather-now"><span id="weather-temp">--&deg;</span><span id="weather-cond" class="muted">waiting for data</span></div>
+      <div id="weather-feels" class="muted"></div>
+      <div id="forecast"></div>
+    </section>
+    <section class="panel grow">
+      <h2>Headlines</h2>
+      <ul id="news"><li class="muted">Waiting for the news...</li></ul>
+    </section>
+  </div>
+
+  <div id="bottom">
+    <section class="panel">
+      <div class="line"><span class="who">YOU</span><span class="said" id="you">&nbsp;</span></div>
+      <div class="line"><span class="who">JARVIS</span><span class="said" id="jarvis">&nbsp;</span></div>
+    </section>
+    <section class="panel">
+      <h2>Claude jobs</h2>
+      <ul id="jobs"><li class="muted">No background jobs</li></ul>
+    </section>
+  </div>
+</div>
+<div id="error-flash"></div>
+
+<script>
+"use strict";
+
+// ====================================================================
+// How each state looks. The reactor eases from one to the next, so
+// changes are smooth instead of jumping.
+//   brightness: how bright the lines are (0..1)
+//   speed:      how fast the rings turn (1 = normal)
+//   chase:      how strongly the "chasing" segments show (thinking)
+// ====================================================================
+const LOOKS = {
+  idle:      { brightness: 0.45, speed: 0.35, chase: 0 },
+  listening: { brightness: 0.95, speed: 0.6,  chase: 0 },
+  thinking:  { brightness: 0.85, speed: 3.2,  chase: 1 },
+  speaking:  { brightness: 0.8,  speed: 0.8,  chase: 0 },
+};
+const ERROR_FLASH_MS = 900;
+
+const now = { state: "idle", brightness: 0.45, speed: 0.35, chase: 0, level: 0, levelTarget: 0,
+              errorUntil: 0 };
+
+// ====================================================================
+// The rings. Each has a radius (as a fraction of the reactor's size),
+// a turning speed in turns per minute (minus = the other way), and a style.
+// ====================================================================
+const RINGS = [
+  { r: 1.00, rpm:  1.5, kind: "ticks", count: 180, long: 15, length: 0.035, width: 1 },
+  { r: 0.93, rpm: -3,   kind: "arcs", arcs: [[0, 70], [95, 40], [150, 85], [250, 30], [295, 50]], width: 3 },
+  { r: 0.88, rpm:  0,   kind: "circle", width: 1 },
+  { r: 0.80, rpm:  5,   kind: "dashes", count: 72, fill: 0.45, width: 5 },
+  { r: 0.72, rpm: -2,   kind: "arcs", arcs: [[10, 100], [130, 100], [250, 100]], width: 1.5 },
+  { r: 0.66, rpm:  7,   kind: "arcs", arcs: [[0, 30], [45, 30], [90, 30], [135, 30], [180, 30], [225, 30], [270, 30], [315, 30]], width: 9, inner: true },
+  { r: 0.57, rpm: -4,   kind: "ticks", count: 60, long: 5, length: 0.05, width: 1.5, inner: true },
+  { r: 0.47, rpm: 10,   kind: "arcs", arcs: [[0, 110], [120, 110], [240, 110]], width: 2.5, inner: true },
+  { r: 0.40, rpm: -12,  kind: "dashes", count: 24, fill: 0.6, width: 3, inner: true },
+];
+// Chasing segments (thinking): bright arcs running round with a fading tail.
+const CHASERS = [
+  { r: 0.93, rpm: 55, count: 3, width: 4 },
+  { r: 0.52, rpm: -80, count: 2, width: 3 },
+];
+
+const canvas = document.getElementById("reactor");
+const ctx = canvas.getContext("2d");
+let size = { w: 0, h: 0, cx: 0, cy: 0, radius: 100 };
+let angleOf = RINGS.map(() => Math.random() * Math.PI * 2);  // each ring's current turn
+let chaseAngle = CHASERS.map(() => 0);
+
+function resize() {
+  // Draw at the screen's real pixel density so lines stay sharp on HiDPI screens.
+  const box = canvas.parentElement.getBoundingClientRect();
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(box.width * dpr);
+  canvas.height = Math.round(box.height * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  // Leave room round the reactor for the buttons.
+  const radius = Math.min(box.width, box.height) * 0.36;
+  size = { w: box.width, h: box.height, cx: box.width / 2, cy: box.height / 2, radius };
+  placeButtons();
+}
+
+function placeButtons() {
+  const buttons = document.querySelectorAll(".orbit-button");
+  const buttonSize = Math.max(48, size.radius * 0.24);
+  const orbit = size.radius * 1.17;
+  buttons.forEach((button, i) => {
+    // Spread evenly, starting at the top-left, so no button sits on the state label.
+    const angle = (-120 + i * 60) * Math.PI / 180;
+    button.style.setProperty("--button-size", buttonSize + "px");
+    button.style.left = (size.cx + orbit * Math.cos(angle)) + "px";
+    button.style.top = (size.cy + orbit * Math.sin(angle)) + "px";
+  });
+  const label = document.getElementById("state-label");
+  label.style.top = (size.cy + size.radius * 0.24) + "px";
+}
+
+// ---------- colours ----------
+
+function colour(alpha) {
+  // Cyan, turning red during the error flash.
+  const red = errorAmount();
+  const r = Math.round(63 + (255 - 63) * red);
+  const g = Math.round(232 + (59 - 232) * red);
+  const b = Math.round(255 + (78 - 255) * red);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function errorAmount() {
+  const left = now.errorUntil - performance.now();
+  return left > 0 ? left / ERROR_FLASH_MS : 0;
+}
+
+// Draw a line twice: wide and faint (the glow), then thin and bright.
+// Cheaper than canvas shadows, which are slow on a full-screen canvas.
+function glowStroke(width, alpha) {
+  ctx.lineWidth = width * 3.5;
+  ctx.strokeStyle = colour(alpha * 0.18);
+  ctx.stroke();
+  ctx.lineWidth = width;
+  ctx.strokeStyle = colour(alpha);
+  ctx.stroke();
+}
+
+function arc(radius, startDeg, lengthDeg) {
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, startDeg * Math.PI / 180, (startDeg + lengthDeg) * Math.PI / 180);
+}
+
+// ---------- drawing one frame ----------
+
+function drawRing(ring, angle, pulse) {
+  const base = size.radius * ring.r * (ring.inner ? pulse : 1);
+  const alpha = now.brightness * (ring.inner ? 0.6 + 0.4 * pulse : 1);
+  ctx.save();
+  ctx.rotate(angle);
+  if (ring.kind === "circle") {
+    arc(base, 0, 360);
+    glowStroke(ring.width, alpha * 0.7);
+  } else if (ring.kind === "arcs") {
+    for (const [start, length] of ring.arcs) {
+      arc(base, start, length);
+      glowStroke(ring.width, alpha);
+    }
+  } else if (ring.kind === "dashes") {
+    const step = 360 / ring.count;
+    for (let i = 0; i < ring.count; i++) {
+      arc(base, i * step, step * ring.fill);
+      ctx.lineWidth = ring.width;
+      ctx.strokeStyle = colour(alpha * 0.75);
+      ctx.stroke();
+    }
+  } else if (ring.kind === "ticks") {
+    ctx.beginPath();
+    for (let i = 0; i < ring.count; i++) {
+      const a = (i / ring.count) * Math.PI * 2;
+      const length = size.radius * ring.length * (i % ring.long === 0 ? 2.2 : 1);
+      ctx.moveTo(Math.cos(a) * base, Math.sin(a) * base);
+      ctx.lineTo(Math.cos(a) * (base - length), Math.sin(a) * (base - length));
+    }
+    ctx.lineWidth = ring.width;
+    ctx.strokeStyle = colour(alpha * 0.8);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawChasers() {
+  if (now.chase < 0.02) return;
+  CHASERS.forEach((chaser, c) => {
+    const radius = size.radius * chaser.r;
+    for (let k = 0; k < chaser.count; k++) {
+      const head = chaseAngle[c] * 180 / Math.PI + k * (360 / chaser.count);
+      // The tail: 8 short arcs behind the head, each fainter than the last.
+      const direction = chaser.rpm > 0 ? -1 : 1;
+      for (let t = 0; t < 8; t++) {
+        arc(radius, head + direction * t * 4, 5);
+        ctx.lineWidth = chaser.width;
+        ctx.strokeStyle = colour(now.chase * (1 - t / 8));
+        ctx.stroke();
+      }
+    }
+  });
+}
+
+function drawCore(pulse) {
+  // The glowing centre: white in the middle, fading through cyan to nothing.
+  const radius = size.radius * 0.24 * pulse;
+  const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 1.9);
+  const strength = 0.35 + now.brightness * 0.65;
+  glow.addColorStop(0, `rgba(255, 255, 255, ${strength})`);
+  glow.addColorStop(0.25, colour(strength * 0.9));
+  glow.addColorStop(0.55, colour(strength * 0.25));
+  glow.addColorStop(1, colour(0));
+  ctx.fillStyle = glow;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius * 1.9, 0, Math.PI * 2);
+  ctx.fill();
+  // A thin bright rim and a triangle, like an arc reactor's centre piece.
+  arc(radius, 0, 360);
+  glowStroke(2, now.brightness);
+  ctx.beginPath();
+  for (let i = 0; i < 3; i++) {
+    const a = -Math.PI / 2 + i * Math.PI * 2 / 3;
+    ctx[i === 0 ? "moveTo" : "lineTo"](Math.cos(a) * radius * 0.62, Math.sin(a) * radius * 0.62);
+  }
+  ctx.closePath();
+  glowStroke(1.5, now.brightness * 0.8);
+}
+
+let lastTime = performance.now();
+
+function frame(time) {
+  const seconds = Math.min(0.1, (time - lastTime) / 1000);   // cap: no jump after a pause
+  lastTime = time;
+
+  // Ease the current look towards the state's look (about 0.3 s).
+  const look = LOOKS[now.state] || LOOKS.idle;
+  const ease = Math.min(1, seconds * 4);
+  now.brightness += (look.brightness - now.brightness) * ease;
+  now.speed += (look.speed - now.speed) * ease;
+  now.chase += (look.chase - now.chase) * ease;
+  // The voice level comes ~30 times a second; ease it so the pulse is smooth.
+  now.level += (now.levelTarget - now.level) * Math.min(1, seconds * 18);
+  const speaking = now.state === "speaking" ? now.level : 0;
+  const pulse = 1 + speaking * 0.22;          // core and inner rings grow with the voice
+  const brightBoost = speaking * 0.35;
+
+  RINGS.forEach((ring, i) => {
+    angleOf[i] += (ring.rpm / 60) * Math.PI * 2 * seconds * now.speed;
+  });
+  CHASERS.forEach((chaser, i) => {
+    chaseAngle[i] += (chaser.rpm / 60) * Math.PI * 2 * seconds;
+  });
+
+  ctx.clearRect(0, 0, size.w, size.h);
+  ctx.save();
+  ctx.translate(size.cx, size.cy);
+  const savedBrightness = now.brightness;
+  now.brightness = Math.min(1, now.brightness + brightBoost);
+  RINGS.forEach((ring, i) => drawRing(ring, angleOf[i], ring.inner ? 1 + speaking * 0.08 : 1));
+  drawChasers();
+  drawCore(pulse);
+  now.brightness = savedBrightness;
+  ctx.restore();
+
+  document.getElementById("error-flash").style.opacity = errorAmount();
+  requestAnimationFrame(frame);
+}
+
+// ====================================================================
+// Messages from Python
+// ====================================================================
+
+const STATE_NAMES = { idle: "IDLE", listening: "LISTENING", thinking: "THINKING", speaking: "SPEAKING" };
+
+function setState(state) {
+  if (state === "error") {
+    now.errorUntil = performance.now() + ERROR_FLASH_MS;   // a flash; the state stays as it was
+    return;
+  }
+  if (!LOOKS[state]) return;
+  now.state = state;
+  if (state !== "speaking") now.levelTarget = 0;
+  document.getElementById("state-label").textContent = STATE_NAMES[state];
+}
+
+function setText(id, text) {
+  document.getElementById(id).textContent = text;
+}
+
+function setBar(id, percent) {
+  const bar = document.getElementById(id + "-bar");
+  const value = Math.max(0, Math.min(100, percent));
+  bar.style.width = value + "%";
+  bar.classList.toggle("hot", id !== "battery" && value >= 90);
+  setText(id, Math.round(value) + "%");
+}
+
+// Fill a <ul> with one <li> per item (textContent, never innerHTML: headlines are outside text).
+function fillList(id, items, makeItem, emptyText) {
+  const list = document.getElementById(id);
+  list.replaceChildren();
+  if (!items || items.length === 0) {
+    const li = document.createElement("li");
+    li.className = "muted";
+    li.textContent = emptyText;
+    list.appendChild(li);
+    return;
+  }
+  items.forEach(item => list.appendChild(makeItem(item)));
+}
+
+const PANELS = {
+  stats(data) {
+    setBar("cpu", data.cpu);
+    setBar("ram", data.ram);
+    setBar("disk", data.disk);
+    if (data.battery) {
+      setBar("battery", data.battery.percent);
+      setText("battery-label", data.battery.plugged ? "BATT +" : "BATT");
+    } else {
+      setText("battery", "n/a");
+    }
+    const bars = document.querySelectorAll("#wifi-signal b");
+    const signal = data.wifi ? data.wifi.signal : 0;
+    bars.forEach((bar, i) => bar.classList.toggle("on", data.wifi && signal > i * 25));
+    const name = document.getElementById("wifi-name");
+    name.textContent = data.wifi ? `${data.wifi.name}  ${signal}%` : "Wi-Fi off";
+    name.classList.toggle("muted", !data.wifi);
+  },
+
+  todo(items) {
+    setText("todo-count", items && items.length ? items.length : "");
+    fillList("todo", items, text => {
+      const li = document.createElement("li");
+      li.textContent = text;
+      li.title = text;
+      return li;
+    }, "No notes yet. Say \"take a note...\"");
+  },
+
+  weather(data) {
+    setText("weather-city", data.city || "");
+    setText("weather-temp", data.now.temp + "°");
+    setText("weather-cond", data.now.condition);
+    document.getElementById("weather-cond").classList.remove("muted");
+    setText("weather-feels", data.now.feels !== data.now.temp ? `Feels like ${data.now.feels}°` : "");
+    const box = document.getElementById("forecast");
+    box.replaceChildren();
+    (data.days || []).forEach(day => {
+      const row = document.createElement("div");
+      row.className = "day";
+      const when = new Date(day.date + "T12:00:00");
+      for (const [cls, text] of [["when", when.toLocaleDateString(undefined, { weekday: "short" })],
+                                 ["cond", day.condition],
+                                 ["temps", `${day.max}° / ${day.min}°`]]) {
+        const span = document.createElement("span");
+        span.className = cls;
+        span.textContent = text;
+        row.appendChild(span);
+      }
+      box.appendChild(row);
+    });
+  },
+
+  news(items) {
+    fillList("news", items, item => {
+      const li = document.createElement("li");
+      li.textContent = item.title;
+      const source = document.createElement("span");
+      source.className = "source";
+      source.textContent = item.source || "";
+      li.appendChild(source);
+      return li;
+    }, "No headlines right now");
+  },
+
+  jobs(lines) {
+    fillList("jobs", lines, text => {
+      const li = document.createElement("li");
+      li.className = "running";
+      li.textContent = text;
+      return li;
+    }, "No background jobs");
+  },
+};
+
+const hud = {
+  // Python calls this with a list of messages, up to 30 times a second.
+  receive(messages) {
+    for (const message of messages) {
+      try {
+        if (message.type === "state") setState(message.state);
+        else if (message.type === "level") now.levelTarget = message.level;
+        else if (message.type === "transcript") {
+          setText("you", message.you || " ");
+          setText("jarvis", message.jarvis || " ");
+        } else if (message.type === "panel" && PANELS[message.name]) {
+          PANELS[message.name](message.data);
+        }
+      } catch (error) {
+        console.error("HUD message failed", message, error);   // one bad message mustn't stop the rest
+      }
+    }
+  },
+};
+window.hud = hud;
+
+// ====================================================================
+// Clock, buttons, close
+// ====================================================================
+
+function tick() {
+  const date = new Date();
+  const two = n => String(n).padStart(2, "0");
+  const clock = document.getElementById("clock");
+  clock.firstChild.textContent = `${two(date.getHours())}:${two(date.getMinutes())}`;
+  clock.querySelector("small").textContent = two(date.getSeconds());
+  setText("date", date.toLocaleDateString(undefined,
+          { weekday: "long", day: "numeric", month: "long", year: "numeric" }));
+}
+
+function callPython(method, ...args) {
+  // window.pywebview only exists inside the HUD window, not in a normal browser.
+  if (window.pywebview && window.pywebview.api && window.pywebview.api[method]) {
+    window.pywebview.api[method](...args);
+  } else {
+    console.log("(no Python here) " + method, args);
+  }
+}
+
+document.querySelectorAll(".orbit-button").forEach(button => {
+  button.addEventListener("click", () => {
+    callPython("button", button.dataset.name);
+    button.classList.add("pressed");
+    setTimeout(() => button.classList.remove("pressed"), 150);
+  });
+});
+document.getElementById("close").addEventListener("click", () => callPython("close"));
+
+window.addEventListener("resize", resize);
+resize();
+tick();
+setInterval(tick, 1000);
+requestAnimationFrame(frame);
+
+// ====================================================================
+// Demo mode (hud.html?demo in a browser): fake data, cycling states.
+// ====================================================================
+if (location.search.includes("demo")) {
+  hud.receive([
+    { type: "panel", name: "todo", data: ["revise DSA linked lists", "submit physics lab record", "buy a USB-C cable"] },
+    { type: "panel", name: "weather", data: { city: "Chennai", now: { temp: 29, feels: 33, condition: "partly cloudy" },
+      days: [{ date: "2026-12-15", max: 30, min: 24, condition: "light rain" },
+             { date: "2026-12-16", max: 31, min: 25, condition: "sunny" }] } },
+    { type: "panel", name: "news", data: [{ title: "Example headline number one", source: "Example News" },
+      { title: "Another example headline", source: "Sample Times" }] },
+    { type: "panel", name: "jobs", data: ["Building todo-app... 2 min"] },
+    { type: "transcript", you: "build me a todo app", jarvis: "On it, sir. I'm building todo app in the background." },
+  ]);
+  setInterval(() => hud.receive([{ type: "panel", name: "stats", data: {
+    cpu: 10 + Math.random() * 60, ram: 55, disk: 71,
+    battery: { percent: 83, plugged: true }, wifi: { name: "HomeWifi", signal: 72 } } }]), 2000);
+  const order = ["idle", "listening", "thinking", "speaking", "error"];
+  let step = 0;
+  setInterval(() => { hud.receive([{ type: "state", state: order[step++ % order.length] }]); }, 4000);
+  setInterval(() => {
+    if (now.state === "speaking") hud.receive([{ type: "level", level: Math.abs(Math.sin(performance.now() / 160)) * Math.random() }]);
+  }, 33);
+}
+</script>
+</body>
+</html>

@@ -220,6 +220,11 @@ def get_headlines(city: str) -> dict:
     return picked
 
 
+def top_headlines(count: int = 5) -> list[dict]:
+    """The first few India top stories, for the HUD: [{"title", "source"}]. [] on error."""
+    return read_feed(f"{GOOGLE_NEWS}?{EDITION}")[:count]
+
+
 # ---------- the briefing script ----------
 
 BRIEFING_TIMEOUT = 180        # seconds to wait for Claude to write the script
