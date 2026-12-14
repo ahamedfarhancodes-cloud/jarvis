@@ -1,0 +1,20 @@
+shortcuts:
+  - name: winter semester
+    aliases: [winter sem, winter sim, semester website]
+    type: url
+    target: PASTE-THE-WINTER-SEMESTER-LINK-HERE
+
+  - name: vtop
+    aliases: [vit portal, vit vtop]
+    type: url
+    target: https://vtop.vit.ac.in/vtop/
+
+  - name: youtube
+    aliases: [yt]
+    type: url
+    target: https://www.youtube.com
+
+  - name: instagram
+    aliases: [insta]
+    type: url
+    target: https://www.instagram.com

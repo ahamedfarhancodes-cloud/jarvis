@@ -2,7 +2,7 @@ shortcuts:
   - name: winter semester
     aliases: [winter sem, winter sim, semester website]
     type: url
-    target: PASTE-THE-WINTER-SEMESTER-LINK-HERE
+    target: https://claude.ai/artifact/4fS2ojgWvEWEaVxmE8Qm68
 
   - name: vtop
     aliases: [vit portal, vit vtop]
