@@ -501,9 +501,11 @@ def power_now(action: str):
         return None if ok else "Windows refused to log out."
 
     if _gnome_session_running():
-        blockers = gnome_blockers()
-        if blockers:
-            return blockers[0] + "."
+        inhibitors = gnome_inhibitors()
+        if len(inhibitors) == 1 and inhibitors[0][1] == TERMINAL_REASON:
+            return TERMINAL_BUSY
+        if inhibitors:
+            return blocker_sentence(*inhibitors[0]) + "."
         result = subprocess.run(GNOME + ["--object-path", GNOME_PATH, "--method",
                                          f"org.gnome.SessionManager.{GNOME_METHODS[action][0]}",
                                          *GNOME_METHODS[action][1:]],
@@ -539,14 +541,29 @@ def _gnome_session_running() -> bool:
     return _gnome_call(GNOME_PATH, "org.gnome.SessionManager.IsSessionRunning") == "(true,)"
 
 
+# GNOME Terminal gives this reason while a program runs inside it. Very often
+# that program is Jarvis itself, so power.py has a special message for it.
+TERMINAL_REASON = "A foreground process is running"
+TERMINAL_BUSY = "terminal busy"   # what power_now returns when that's the only blocker
+
+
 def gnome_blockers() -> list[str]:
+    """Apps blocking log out / shut down, as sentences like
+    "TextEditor is blocking it: there are unsaved changes"."""
+    return [blocker_sentence(app, reason) for app, reason in gnome_inhibitors()]
+
+
+def blocker_sentence(app: str, reason: str) -> str:
+    return f"{friendly_app_name(app)} is blocking it: {reason or 'no reason given'}"
+
+
+def gnome_inhibitors() -> list[tuple[str, str]]:
     """
-    Apps telling GNOME "don't log out / shut down now", as sentences like
-    "Text Editor is blocking it: there are unsaved changes".
+    Apps telling GNOME "don't log out / shut down now", as (app id, reason) pairs.
     gdbus prints answers like  ('org.gnome.TextEditor',)  or  (uint32 1,)  so we pick them apart.
     """
     answer = _gnome_call(GNOME_PATH, "org.gnome.SessionManager.GetInhibitors")
-    sentences = []
+    inhibitors = []
     for path in re.findall(r"'(/org/gnome/SessionManager/Inhibitor\d+)'", answer):
         # The answer looks like "(uint32 1,)": take the number AFTER "uint32 "
         # (a plain "first number" would wrongly grab the 32 in "uint32").
@@ -555,8 +572,8 @@ def gnome_blockers() -> list[str]:
             continue        # e.g. only blocks suspend: doesn't matter for shutdown
         app = _first_string(_gnome_call(path, "org.gnome.SessionManager.Inhibitor.GetAppId"))
         reason = _first_string(_gnome_call(path, "org.gnome.SessionManager.Inhibitor.GetReason"))
-        sentences.append(f"{friendly_app_name(app)} is blocking it: {reason or 'no reason given'}")
-    return sentences
+        inhibitors.append((app, reason))
+    return inhibitors
 
 
 def _first_string(gdbus_answer: str) -> str:

@@ -62,11 +62,47 @@ def acted(commands):
     return [c for c in commands if any(w in " ".join(c).split(".")[-1].split() or w in c for w in words)]
 
 
-def test_blocked_by_inhibitor_says_who_and_does_nothing(system):
+def test_only_a_busy_terminal_blocks(system):
     commands, _ = system
-    problem = os_helper.power_now("restart")
-    assert problem == "An app is blocking it: A foreground process is running."
+    assert os_helper.power_now("restart") == os_helper.TERMINAL_BUSY
     assert acted(commands) == []          # never forced
+
+
+def test_blocked_by_other_app_says_who_and_does_nothing(system, monkeypatch):
+    commands, _ = system
+    # monkeypatch puts the real answers back after the test.
+    monkeypatch.setitem(GNOME_ANSWERS, ("Inhibitor23", "GetAppId"), "('org.gnome.TextEditor',)")
+    monkeypatch.setitem(GNOME_ANSWERS, ("Inhibitor23", "GetReason"), "('There are unsaved changes',)")
+    problem = os_helper.power_now("restart")
+    assert problem == "TextEditor is blocking it: There are unsaved changes."
+    assert acted(commands) == []
+
+
+def test_terminal_plus_another_blocker_names_the_first(system):
+    commands, settings = system
+    settings["inhibitors"] = "([objectpath '/org/gnome/SessionManager/Inhibitor23', '/org/gnome/SessionManager/Inhibitor23'],)"
+    assert os_helper.power_now("shutdown") == "An app is blocking it: A foreground process is running."
+
+
+@pytest.mark.parametrize("problem, spoken", [
+    (os_helper.TERMINAL_BUSY,
+     "Sir, a terminal is still running a program, maybe me. "
+     "Close it or run me from autostart, then try again."),
+    ("TextEditor is blocking it: There are unsaved changes.",
+     "Sir, I couldn't shut down. TextEditor is blocking it: There are unsaved changes."),
+])
+def test_power_skill_speaks_the_problem(monkeypatch, problem, spoken):
+    from jarvis import confirm
+    from jarvis.skills import power
+    said = []
+    monkeypatch.setattr(confirm, "confirmed", lambda action: True)
+    monkeypatch.setattr(power, "_say", said.append)
+    # Pretend the 60 seconds are up and the shutdown was refused.
+    monkeypatch.setattr(os_helper, "schedule_power",
+                        lambda action, seconds, on_fail: on_fail(problem) or True)
+    reply = power.power("shutdown", "sir")
+    assert reply == "Shutting down in 60 seconds, sir. Say cancel shut down to stop it."
+    assert said == [spoken]
 
 
 def test_suspend_only_inhibitors_dont_block(system):
@@ -132,7 +168,7 @@ def test_timer_reports_problem_after_delay(system):
     problems = []
     os_helper.schedule_power("restart", 0.05, on_fail=problems.append)
     time.sleep(0.3)
-    assert problems == ["An app is blocking it: A foreground process is running."]
+    assert problems == [os_helper.TERMINAL_BUSY]
 
 
 def test_cancel_stops_the_timer(system):

@@ -24,7 +24,7 @@ ACTION_WORDS = {
 }
 
 # How Jarvis says each action out loud in "Say confirm ___ to go ahead."
-SPOKEN = {"shutdown": "shutdown", "restart": "restart", "logout": "log out", "delete": "delete"}
+SPOKEN = {"shutdown": "shut down", "restart": "restart", "logout": "log out", "delete": "delete"}
 
 
 def _speak(text: str) -> None:

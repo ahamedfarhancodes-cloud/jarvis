@@ -14,7 +14,7 @@ log = get_logger(__name__)
 
 DELAY_SECONDS = 60
 WORDS = {"shutdown": "Shutting down", "restart": "Restarting", "logout": "Logging out"}
-SPOKEN = {"shutdown": "shutdown", "restart": "restart", "logout": "log out"}
+SPOKEN = {"shutdown": "shut down", "restart": "restart", "logout": "log out"}
 
 
 def power(action: str, title: str) -> str:
@@ -23,7 +23,13 @@ def power(action: str, title: str) -> str:
         return f"Okay {title}, I won't {SPOKEN[action]}."
     def blocked(problem: str) -> None:
         # Runs 60 s later in the timer thread, if the action was refused.
-        _say(f"{title.capitalize()}, I couldn't {SPOKEN[action]}. {problem}")
+        if problem == os_helper.TERMINAL_BUSY:
+            # GNOME blocks log out while a terminal runs a program, and that
+            # program is often Jarvis itself, started from a terminal.
+            _say(f"{title.capitalize()}, a terminal is still running a program, maybe me. "
+                 "Close it or run me from autostart, then try again.")
+        else:
+            _say(f"{title.capitalize()}, I couldn't {SPOKEN[action]}. {problem}")
 
     if not os_helper.schedule_power(action, DELAY_SECONDS, on_fail=blocked):
         return f"Sorry {title}, the computer didn't let me {SPOKEN[action]}."

@@ -225,7 +225,7 @@ def test_power_confirmed(command, answer, action, calls, monkeypatch):
 @pytest.mark.parametrize("answer", ["Yes.", "Confirm.", "Shutdown.", "", "Confirm restart."])
 def test_power_not_confirmed(answer, calls, monkeypatch):
     fake_reply(monkeypatch, answer)
-    assert router.handle("shut down") == "Okay sir, I won't shutdown."
+    assert router.handle("shut down") == "Okay sir, I won't shut down."
     assert calls == []      # nothing scheduled
 
 
