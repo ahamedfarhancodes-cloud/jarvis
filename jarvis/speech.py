@@ -1,5 +1,203 @@
 """
-speech.py - text to speech: edge-tts (en-GB-RyanNeural), pyttsx3 offline fallback, played with pygame so it can be stopped.
+speech.py - makes Jarvis talk.
 
-Placeholder: not built yet (scaffold only).
+    speak(text)       say something; blocks until finished (or stopped)
+    stop_speaking()   cut Jarvis off at once; safe to call from any thread
+    is_speaking()     True while audio is playing
+
+How it works (two threads working together):
+
+    generator thread:  sentence 1 -> mp3, sentence 2 -> mp3, ...  --+
+                                                                    | queue
+    speak() (player):  play mp3 1, play mp3 2, ...  <---------------+
+
+So sentence 1 starts playing while sentence 2 is still being made.
+Each sentence becomes an audio file made by edge-tts (online, nice voice).
+If edge-tts fails (e.g. no internet) we switch to pyttsx3 (offline, robotic)
+for the rest of the text. pyttsx3 also writes a file, so pygame plays
+everything and stop_speaking() works the same for both voices.
 """
+
+import asyncio
+import queue
+import re
+import shutil
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import edge_tts
+import pygame
+import pyttsx3
+
+from jarvis.config import load_config
+from jarvis.logger import get_logger
+from jarvis.os_helper import prepare_thread_for_offline_voice
+
+log = get_logger(__name__)
+
+VOICE = load_config()["voice"]
+EDGE_TIMEOUT_SECONDS = 10    # give up on edge-tts after this long and use the offline voice
+POLL_SECONDS = 0.03          # how often the player checks "should I stop?" (30 ms feels instant)
+
+# An Event is a thread-safe on/off flag. stop_speaking() turns it on.
+_stop_flag = threading.Event()
+# Only one speak() may run at a time, otherwise two voices would overlap.
+_speak_lock = threading.Lock()
+_mixer_ready = False
+
+# Put on the queue by the generator to say "no more sentences".
+_DONE = None
+
+
+# ---------- small helpers ----------
+
+def _init_mixer() -> None:
+    """Start pygame's audio mixer the first time we need it."""
+    global _mixer_ready
+    if not _mixer_ready:
+        pygame.mixer.init()
+        _mixer_ready = True
+
+
+def split_sentences(text: str) -> list[str]:
+    """
+    Split text into sentences at . ! or ? followed by a space.
+    "Hi sir. It is 5 pm!" -> ["Hi sir.", "It is 5 pm!"]
+    Pieces with no letters or digits (like "...") are dropped,
+    because the voice engines can't say them and would raise an error.
+    """
+    pieces = re.split(r"(?<=[.!?])\s+", text.strip())
+    return [p for p in pieces if re.search(r"[A-Za-z0-9]", p)]
+
+
+def _make_edge_mp3(sentence: str, path: Path) -> None:
+    """Ask edge-tts (Microsoft's online voice) to save the sentence as an mp3."""
+    async def _save():
+        communicate = edge_tts.Communicate(sentence, VOICE)
+        await communicate.save(str(path))
+
+    # edge-tts is written with asyncio; asyncio.run() runs it from normal code.
+    # wait_for() puts a time limit on it so a slow network can't freeze Jarvis.
+    asyncio.run(asyncio.wait_for(_save(), timeout=EDGE_TIMEOUT_SECONDS))
+
+
+def _make_offline_wav(engine, sentence: str, path: Path) -> None:
+    """Use pyttsx3 (offline voice) to save the sentence as a wav file."""
+    engine.save_to_file(sentence, str(path))
+    engine.runAndWait()  # actually writes the file
+
+
+# ---------- the generator thread ----------
+
+def _generate_audio(sentences: list[str], folder: Path, out: queue.Queue,
+                    cancel: threading.Event) -> None:
+    """
+    Runs in a background thread: turns each sentence into an audio file
+    and puts the file's path on the queue for the player.
+    'cancel' belongs to this one speak() call, so an old reply's thread
+    stops even if a new reply has already cleared the global stop flag.
+    """
+    use_offline = False
+    engine = None
+    try:
+        for i, sentence in enumerate(sentences):
+            if cancel.is_set():
+                break  # user said stop: no point making more audio
+
+            if not use_offline:
+                path = folder / f"{i}.mp3"
+                try:
+                    _make_edge_mp3(sentence, path)
+                except Exception as e:
+                    # Most likely no internet. Log it once and stay offline for this reply.
+                    log.warning("edge-tts failed (%s), using offline voice", e)
+                    use_offline = True
+
+            if use_offline:
+                if engine is None:
+                    prepare_thread_for_offline_voice()
+                    engine = pyttsx3.init()
+                path = folder / f"{i}.wav"
+                _make_offline_wav(engine, sentence, path)
+
+            out.put(path)
+    except Exception:
+        log.exception("could not generate speech audio")
+    finally:
+        out.put(_DONE)  # always tell the player we're finished, even after an error
+
+
+# ---------- playback ----------
+
+def _play_file(path: Path) -> None:
+    """Play one audio file, returning early if stop_speaking() is called."""
+    pygame.mixer.music.load(str(path))
+    pygame.mixer.music.play()
+    while pygame.mixer.music.get_busy():
+        if _stop_flag.is_set():
+            pygame.mixer.music.stop()
+            break
+        time.sleep(POLL_SECONDS)
+    # unload() releases the file. Windows won't let us delete a file that's still open.
+    pygame.mixer.music.unload()
+
+
+def speak(text: str) -> None:
+    """Say text out loud. Blocks until done or until stop_speaking() is called."""
+    sentences = split_sentences(text)
+    if not sentences:
+        return
+
+    print(f"Jarvis: {text}")
+    with _speak_lock:
+        _stop_flag.clear()  # forget any old stop request
+        folder = Path(tempfile.mkdtemp(prefix="jarvis_tts_"))
+        files: queue.Queue = queue.Queue()
+        worker = None
+        cancel = threading.Event()
+        try:
+            _init_mixer()
+            worker = threading.Thread(target=_generate_audio,
+                                      args=(sentences, folder, files, cancel), daemon=True)
+            worker.start()
+
+            while True:
+                # Wait for the next file, but wake up regularly to check the stop flag.
+                try:
+                    path = files.get(timeout=POLL_SECONDS)
+                except queue.Empty:
+                    if _stop_flag.is_set():
+                        break
+                    continue
+                if path is _DONE or _stop_flag.is_set():
+                    break
+                _play_file(path)
+        except Exception:
+            # Never crash: log the details. We can't *say* "sorry" here,
+            # because talking is exactly the thing that just failed.
+            log.exception("speak() failed for text: %r", text)
+        finally:
+            cancel.set()  # tell the generator to stop making more audio
+            # If we were stopped, the generator may still be busy making a sentence
+            # nobody will hear. Don't wait for it: a tiny helper thread waits, then
+            # deletes the temp folder, so speak() returns immediately.
+            threading.Thread(target=_cleanup_later, args=(worker, folder), daemon=True).start()
+
+
+def _cleanup_later(worker, folder: Path) -> None:
+    """Wait for the generator thread to finish, then delete the temp audio files."""
+    if worker is not None:
+        worker.join()
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+def stop_speaking() -> None:
+    """Stop talking now. Safe to call from another thread (e.g. the wake word listener)."""
+    _stop_flag.set()  # speak() notices within POLL_SECONDS and stops the music
+
+
+def is_speaking() -> bool:
+    """True while Jarvis is in the middle of speak()."""
+    return _speak_lock.locked()

@@ -2,7 +2,9 @@
 
 user_title: "sir"              # how Jarvis addresses you
 wake_threshold: 0.5            # 0..1, higher = fewer false wake-ups but harder to trigger
-whisper_model: "base.en"       # faster-whisper model (tiny.en, base.en, small.en, ...)
+whisper_model: "tiny.en"       # faster-whisper model (tiny.en, base.en, small.en, ...). tiny.en: ~2x faster than base.en, similar accuracy in our tests
+# Words Whisper should expect (names, jargon). Helps it spell them right.
+whisper_prompt: "Farhan, Jarvis, VIT, Vellore, DSA, VS Code, YouTube, Ubuntu, Claude."
 voice: "en-GB-RyanNeural"      # edge-tts voice
 
 projects_dir: "~/JarvisProjects"     # build mode may only write here

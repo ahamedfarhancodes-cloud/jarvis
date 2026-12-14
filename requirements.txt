@@ -6,6 +6,7 @@ onnxruntime         # runs openwakeword's .onnx models
 sounddevice         # reads audio from the microphone (works on Ubuntu and Windows)
 numpy               # audio arrives as number arrays
 faster-whisper      # speech to text
+av<16               # audio decoding for faster-whisper (v16+ breaks its file loader)
 
 # --- Voice output ---
 edge-tts            # natural online voice (en-GB-RyanNeural)
