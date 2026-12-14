@@ -1,7 +1,9 @@
 """
 speech.py - makes Jarvis talk.
 
-    speak(text)       say something; blocks until finished (or stopped)
+    speak(text)       say something; blocks until finished (or stopped). Returns how
+                      many sentences were played to the end (reading a document uses it
+                      to carry on from the right place after an interruption)
     stop_speaking()   cut Jarvis off at once; safe to call from any thread
     is_speaking()     True while audio is playing
     play_chime()      a short two-note "I'm listening" sound, made with numpy
@@ -150,24 +152,31 @@ def _generate_audio(sentences: list[str], folder: Path, out: queue.Queue,
 
 # ---------- playback ----------
 
-def _play_file(path: Path) -> None:
-    """Play one audio file, returning early if stop_speaking() is called."""
+def _play_file(path: Path) -> bool:
+    """Play one audio file. Returns False if stop_speaking() cut it off."""
     pygame.mixer.music.load(str(path))
     pygame.mixer.music.play()
+    finished = True
     while pygame.mixer.music.get_busy():
         if _stop_flag.is_set():
             pygame.mixer.music.stop()
+            finished = False
             break
         time.sleep(POLL_SECONDS)
     # unload() releases the file. Windows won't let us delete a file that's still open.
     pygame.mixer.music.unload()
+    return finished
 
 
-def speak(text: str) -> None:
-    """Say text out loud. Blocks until done or until stop_speaking() is called."""
+def speak(text: str) -> int:
+    """
+    Say text out loud. Blocks until done or until stop_speaking() is called.
+    Returns how many sentences (as split_sentences() splits them) were played to the end.
+    """
     sentences = split_sentences(text)
+    played = 0
     if not sentences:
-        return
+        return played
 
     print(f"Jarvis: {text}")
     said = [sentences, None]
@@ -196,7 +205,8 @@ def speak(text: str) -> None:
                     continue
                 if path is _DONE or _stop_flag.is_set():
                     break
-                _play_file(path)
+                if _play_file(path):
+                    played += 1
         except Exception:
             # Never crash: log the details. We can't *say* "sorry" here,
             # because talking is exactly the thing that just failed.
@@ -208,6 +218,7 @@ def speak(text: str) -> None:
             # nobody will hear. Don't wait for it: a tiny helper thread waits, then
             # deletes the temp folder, so speak() returns immediately.
             threading.Thread(target=_cleanup_later, args=(worker, folder), daemon=True).start()
+    return played
 
 
 def _cleanup_later(worker, folder: Path) -> None:

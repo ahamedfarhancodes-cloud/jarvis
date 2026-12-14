@@ -14,6 +14,7 @@ import ctypes
 import os
 import platform
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -156,8 +157,40 @@ def open_app(app: str) -> bool:
         return False
 
 
+def for_this_os(linux, windows):
+    """Pick the value meant for this system (e.g. a shortcut's target_linux or target_windows)."""
+    if is_windows():
+        return windows
+    else:
+        return linux
+
+
+def run_program(command: str) -> bool:
+    """
+    Start a program by name, for "app" shortcuts: "spotify", "obs", "code --new-window".
+    Returns False if it isn't installed (Linux; Windows shows its own message).
+    """
+    if is_windows():
+        # Same as typing it into Win+R: finds programs on the PATH and in the Start menu.
+        _windows_start(command)
+        return True
+    else:
+        # A .desktop id launches like clicking the app icon; otherwise run the command.
+        if command.endswith(".desktop"):
+            if not _desktop_file_exists(command):
+                return False
+            _start(["gtk-launch", command])
+            return True
+        words = shlex.split(command)
+        if not words or not shutil.which(words[0]):
+            return False
+        _start(words)
+        return True
+
+
 def open_file(path: Path) -> bool:
-    """Open a file in its default app (e.g. a .md report in the text editor)."""
+    """Open a file in its default app (e.g. a .md report in the text editor), or a folder
+    in the file manager."""
     if is_windows():
         os.startfile(str(path))   # Windows-only: same as double-clicking the file
         return True

@@ -23,7 +23,7 @@ import re
 from jarvis import claude_bridge
 from jarvis.config import load_config
 from jarvis.logger import get_logger
-from jarvis.skills import location, notes, power, reminders, system, time_date, weather, web
+from jarvis.skills import location, notes, power, reminders, shortcuts, system, time_date, weather, web
 
 log = get_logger(__name__)
 
@@ -36,7 +36,8 @@ TRAILING_FILLER = ["please", "jarvis", "for me", "thanks", "thank you", "now"]
 CAPABILITIES = ("I can tell the time and weather, open apps and websites, search Google "
                 "and YouTube, play music, and control volume, brightness and the screen. "
                 "I can also take notes, set timers and reminders, research topics and "
-                "build small projects in the background, read you the news, and answer anything else with Claude.")
+                "build small projects in the background, read you the news, open and read your shortcuts, "
+                "and answer anything else with Claude.")
 
 
 def clean(text: str) -> str:
@@ -154,6 +155,9 @@ ROUTES = [
      lambda m, t: web.search_youtube(_first_group(m), t)),
     (r"search google for (.+)|search (?:for )?(.+?) on google|google (?:search )?(?:for )?(.+)|search (?:for )?(.+)",
      lambda m, t: web.search_google(_first_group(m), t)),
+    # Your shortcuts (shortcuts.yaml) come before built-in apps. None = not a shortcut.
+    (r"open (.+)",
+     lambda m, t: shortcuts.open_shortcut(m.group(1), t)),
     (rf"(?:open|launch|start) {APP_LIKE}",
      lambda m, t: web.open_app(m.group(1), t)),
 
@@ -219,6 +223,15 @@ ROUTES = [
     # "for" is left in the text: in "set a reminder for 5 pm" it's part of the time.
     (rf"(?:remind me|set an? {REMINDER}|{REMINDER}) (.+)",
      lambda m, t: reminders.add_reminder(m.group(1), t)),
+
+    # --- shortcuts: list, read aloud, continue (after "read my notes" and "read my reminders") ---
+    (r"(?:list|show|read|tell)(?: me)?(?: all)? my shortcuts|what are my shortcuts"
+     r"|what shortcuts do i have|(?:my|any) shortcuts",
+     lambda m, t: shortcuts.list_shortcuts(t)),
+    (r"(?:continue|keep|carry on|go on|resume)(?: with(?: the)?)? reading|read (?:some )?more",
+     lambda m, t: shortcuts.continue_reading(t)),
+    (r"read(?: me)? (.+?)(?: out loud| aloud| out)?",
+     lambda m, t: shortcuts.read_shortcut(m.group(1), t)),
 
     # --- location (lasts until midnight) ---
     (r"(?:i'm|i am|im) (?:in|at) (.+)|(?:set|change|update) my (?:location|city) to (.+)|my (?:location|city) is (.+)",

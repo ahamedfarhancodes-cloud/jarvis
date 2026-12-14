@@ -24,6 +24,7 @@ MODULES = [
     ("yaml", "config file"),
     ("requests", "web requests"),
     ("feedparser", "news feeds"),
+    ("pypdf", "reading PDF shortcuts"),
     ("psutil", "boot time (greet once per boot)"),
     ("jarvis.config", "our config loader"),
     ("jarvis.logger", "our logging"),

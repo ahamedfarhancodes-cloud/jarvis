@@ -17,6 +17,10 @@ build_sandbox: true
 research_dir: "~/Jarvis/research"    # saved research reports
 notes_file: "~/Jarvis/notes.md"      # "take a note" goes here
 
+# Your own links, files, folders and apps ("open dsa notes"). Not in git; made from
+# shortcuts.example.yaml the first time. A relative path means next to this file.
+shortcuts_file: "shortcuts.yaml"
+
 # Your city: say "I'm in <city>" (lasts until midnight); otherwise location_override
 # if set (e.g. "Chennai" or "Chennai, Tamil Nadu, India"), otherwise it's looked up online.
 location_override: ""

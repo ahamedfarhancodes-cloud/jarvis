@@ -1,0 +1,46 @@
+# Jarvis shortcuts: your own names for links, files, folders and apps.
+# Your copy is shortcuts.yaml (same folder, not in git). Jarvis makes it from this
+# file the first time, and reads it again whenever you save it: no restart needed.
+#
+#   "open dsa notes"      opens it        (checked before built-in apps like "open vs code")
+#   "list my shortcuts"   says the names
+#   "read <name>"         reads a .txt, .md or .pdf file aloud, about 2 minutes at a time;
+#                         "continue reading" goes on, "hey jarvis" interrupts
+#
+# Each shortcut:
+#   name:     what you say after "open"
+#   aliases:  other ways you might say it (optional)
+#   type:     url, file, folder or app
+#   target:   the link, path or program. "~" means your home folder.
+#             If the path differs between your laptops, use target_linux and
+#             target_windows instead (or as well: they win over target).
+# A target starting with TODO isn't filled in yet: Jarvis will tell you so.
+
+shortcuts:
+  - name: dsa notes
+    aliases: [data structures notes, dsa]
+    type: url
+    target: "TODO: paste your claude.ai artifact link here"
+
+  - name: basic engineering notes
+    aliases: [engineering notes, basic engineering]
+    type: file
+    target_linux: "TODO: e.g. ~/Documents/basic-engineering-notes.pdf"
+    target_windows: "TODO: e.g. ~/Documents/basic-engineering-notes.pdf"
+
+  - name: mdp project
+    aliases: [mdp, mdp folder]
+    type: folder
+    target_linux: "TODO: e.g. ~/Projects/mdp"
+    target_windows: "TODO: e.g. ~/Projects/mdp"
+
+  - name: vit portal
+    aliases: [vtop, college portal]
+    type: url
+    target: "TODO: paste the VIT portal link here"
+
+  # An app example (remove the # signs to use it):
+  # - name: spotify
+  #   type: app
+  #   target_linux: spotify
+  #   target_windows: spotify

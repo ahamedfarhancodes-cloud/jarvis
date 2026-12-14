@@ -25,9 +25,14 @@ def private_files(monkeypatch, tmp_path):
     every test run, and Jarvis later read them all out.
     """
     from jarvis import news, state
-    from jarvis.skills import notes, reminders
+    from jarvis.skills import notes, reminders, shortcuts
 
     monkeypatch.setattr(reminders, "REMINDERS_FILE", tmp_path / "reminders.json")
     monkeypatch.setattr(notes, "_notes_file", lambda: tmp_path / "notes.md")
     monkeypatch.setattr(state, "STATE_FILE", tmp_path / "state.json")
     monkeypatch.setattr(news, "LOCATION_CACHE", tmp_path / "location.json")
+    # An empty shortcuts.yaml, so "open vs code" etc. never finds your real shortcuts
+    # (and the real file isn't created from the example during tests).
+    shortcut_file = tmp_path / "shortcuts.yaml"
+    shortcut_file.write_text("shortcuts: []\n")
+    monkeypatch.setattr(shortcuts, "shortcuts_file", lambda: shortcut_file)
