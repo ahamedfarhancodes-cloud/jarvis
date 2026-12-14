@@ -19,8 +19,9 @@ mss                       # screenshots (Windows, and Ubuntu on X11)
 plyer                     # desktop notifications for timers and reminders
 screen-brightness-control # screen brightness
 pycaw; sys_platform == "win32"   # Windows volume control (only installed on Windows)
+jeepney; sys_platform == "linux" # talks to the Ubuntu screenshot portal over D-Bus
 # Ubuntu also uses these system programs (sudo apt install ...):
-#   playerctl (music keys), gnome-screenshot (screenshots on Wayland)
+#   playerctl (music keys), gnome-screenshot (fallback if the screenshot portal is missing)
 
 # --- Config, news, misc ---
 PyYAML              # reads config.yaml

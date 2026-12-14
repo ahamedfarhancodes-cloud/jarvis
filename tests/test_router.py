@@ -32,7 +32,7 @@ def calls(monkeypatch, tmp_path):
     monkeypatch.setattr(os_helper, "schedule_power",
                         lambda action, seconds, on_fail=None: done.append(("schedule_power", action, seconds)) or True)
     monkeypatch.setattr(os_helper, "get_brightness", lambda: 50)
-    monkeypatch.setattr(os_helper, "take_screenshot", fake("screenshot"))
+    monkeypatch.setattr(os_helper, "take_screenshot", fake("screenshot", "saved"))
     monkeypatch.setattr(web.webbrowser, "open", fake("browser"))
     monkeypatch.setattr(system, "SCREENSHOT_DIR", tmp_path / "shots")
     monkeypatch.setattr(notes, "_notes_file", lambda: tmp_path / "notes.md")
@@ -187,9 +187,15 @@ def test_screenshot(calls):
     assert name == "screenshot" and path.suffix == ".png"
 
 
-def test_screenshot_not_possible(calls, monkeypatch):
-    monkeypatch.setattr(os_helper, "take_screenshot", lambda path: False)
-    assert "gnome-screenshot" in router.handle("screenshot")
+@pytest.mark.parametrize("status, reply", [
+    ("waiting", "Please allow screenshots on the screen, sir."),
+    ("denied", "The screenshot was cancelled, sir."),
+    ("timeout", "Sorry sir, the screenshot tool got stuck."),
+    ("unavailable", "Sorry sir, I can't take screenshots on this computer."),
+])
+def test_screenshot_other_outcomes(calls, monkeypatch, status, reply):
+    monkeypatch.setattr(os_helper, "take_screenshot", lambda path: status)
+    assert router.handle("screenshot") == reply
 
 
 # ---------- power: needs "confirm <action>" ----------

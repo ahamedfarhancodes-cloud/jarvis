@@ -79,10 +79,17 @@ def media(action: str, title: str) -> str:
 def screenshot(title: str) -> str:
     SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
     path = SCREENSHOT_DIR / f"screenshot_{datetime.now():%Y-%m-%d_%H-%M-%S}.png"
-    if os_helper.take_screenshot(path):
+    status = os_helper.take_screenshot(path)
+    if status == "saved":
         return f"Screenshot saved in Pictures, Jarvis folder, {title}."
-    return (f"Sorry {title}, I can't take screenshots here yet. "
-            "Please install gnome-screenshot.")
+    if status == "waiting":
+        # Only the first screenshot asks; the picture is saved once they click Allow.
+        return f"Please allow screenshots on the screen, {title}."
+    if status == "denied":
+        return f"The screenshot was cancelled, {title}."
+    if status == "timeout":
+        return f"Sorry {title}, the screenshot tool got stuck."
+    return f"Sorry {title}, I can't take screenshots on this computer."
 
 
 def lock(title: str) -> str:

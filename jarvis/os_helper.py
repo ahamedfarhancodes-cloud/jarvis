@@ -17,7 +17,9 @@ import re
 import shutil
 import subprocess
 import threading
+import uuid
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 from jarvis.logger import get_logger
 
@@ -60,9 +62,9 @@ def _start(command: list[str]) -> None:
     subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
-def _run(command: list[str]) -> bool:
+def _run(command: list[str], timeout: float = 10) -> bool:
     """Run a short command, wait for it, and return True if it succeeded."""
-    result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+    result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     if result.returncode != 0:
         log.warning("%s failed: %s", command[0], result.stderr.strip() or result.stdout.strip())
     return result.returncode == 0
@@ -254,19 +256,162 @@ def media(action: str) -> bool:
 
 
 # ---------- screenshot ----------
+#
+# take_screenshot() returns one of these words, and system.py turns it into a reply:
+#   "saved"       - the picture is at path
+#   "waiting"     - GNOME is showing its "Allow screenshots?" question and the
+#                   user hasn't answered yet (the picture is saved once they do)
+#   "denied"      - the user said no, or the desktop cancelled it
+#   "timeout"     - the screenshot program got stuck
+#   "unavailable" - this computer has no way to take one
 
-def take_screenshot(path: Path) -> bool:
-    """Save a screenshot of the whole screen to path. False if this system can't."""
+# How long to wait for the screenshot before telling the user to look at the
+# "Allow screenshots?" question. Only the first screenshot ever asks.
+PORTAL_WAIT_SECONDS = 30
+# After that we keep listening in the background this long, so the picture is
+# still saved if the user clicks Allow a little later.
+PORTAL_GIVE_UP_SECONDS = 120
+# gnome-screenshot is only a fallback; if it hasn't finished by now it is stuck.
+GNOME_SCREENSHOT_TIMEOUT = 5
+
+
+def take_screenshot(path: Path) -> str:
+    """Save a screenshot of the whole screen to path. Returns a status word (see above)."""
     if is_windows():
-        return _mss_screenshot(path)
+        _mss_screenshot(path)
+        return "saved"
     else:
-        if os.environ.get("XDG_SESSION_TYPE") == "wayland":
-            # Wayland doesn't let ordinary programs (like mss) read the screen:
-            # they just get a black picture. gnome-screenshot is allowed to.
-            if shutil.which("gnome-screenshot"):
-                return _run(["gnome-screenshot", "-f", str(path)])
-            return False
-        return _mss_screenshot(path)   # X11 session: mss works
+        return _linux_screenshot(path)
+
+
+def _linux_screenshot(path: Path) -> str:
+    # The "desktop portal" is the official way for apps to take screenshots on
+    # modern Ubuntu. It works on Wayland, where programs like mss only get a
+    # black picture and gnome-screenshot can hang.
+    status = _portal_screenshot(path)
+    if status != "unavailable":
+        return status
+
+    if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        if not shutil.which("gnome-screenshot"):
+            return "unavailable"
+        try:
+            ok = _run(["gnome-screenshot", "-f", str(path)], timeout=GNOME_SCREENSHOT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            log.warning("gnome-screenshot did not finish in %s s", GNOME_SCREENSHOT_TIMEOUT)
+            return "timeout"
+        if ok:
+            return "saved"
+        return "unavailable"
+
+    # Old-style X11 session with no portal: mss can read the screen directly.
+    _mss_screenshot(path)
+    return "saved"
+
+
+class PortalUnavailable(Exception):
+    """The desktop portal isn't running or doesn't offer screenshots."""
+
+
+def _portal_screenshot(path: Path) -> str:
+    """
+    Ask the portal for a screenshot, waiting at most PORTAL_WAIT_SECONDS.
+
+    The asking happens in a background thread. If the user hasn't answered
+    GNOME's permission question in time we return "waiting" so Jarvis can
+    tell them, and the thread carries on and saves the picture once they do.
+    """
+    outcome = {}
+    finished = threading.Event()
+
+    def worker():
+        outcome["status"] = _portal_worker(path)
+        finished.set()
+
+    threading.Thread(target=worker, daemon=True).start()
+    if finished.wait(PORTAL_WAIT_SECONDS):
+        return outcome["status"]
+    return "waiting"
+
+
+def _portal_worker(path: Path) -> str:
+    """Runs in the background thread. Never raises: a thread's error would be lost."""
+    try:
+        uri = _ask_portal_for_screenshot(PORTAL_GIVE_UP_SECONDS)
+    except PortalUnavailable as error:
+        log.info("Screenshot portal unavailable: %s", error)
+        return "unavailable"
+    except TimeoutError:
+        log.warning("Nobody answered the screenshot permission question")
+        return "timeout"
+    except Exception:
+        log.exception("Screenshot through the portal failed")
+        return "unavailable"
+
+    if uri is None:
+        log.info("Screenshot was denied or cancelled")
+        return "denied"
+
+    # The portal saves the picture where it likes (usually ~/Pictures) and
+    # tells us where with a "file://..." link. Move it to our folder and name.
+    portal_file = Path(unquote(urlparse(uri).path))
+    shutil.move(portal_file, path)
+    log.info("Screenshot saved to %s", path)
+    return "saved"
+
+
+def _ask_portal_for_screenshot(timeout: float):
+    """
+    Talk to org.freedesktop.portal.Screenshot over D-Bus.
+    Returns the picture's file:// link, or None if the user said no.
+
+    How the portal works: we call Screenshot(), it answers straight away with
+    a "request" object, and later that request sends a Response signal with
+    the result. We must start listening for the signal BEFORE calling, or a
+    quick answer could arrive before we are listening and be missed.
+    """
+    # Imported here because jeepney only exists on Linux (see requirements.txt).
+    from jeepney import DBusAddress, DBusErrorResponse, MatchRule, new_method_call
+    from jeepney.bus_messages import message_bus
+    from jeepney.io.blocking import open_dbus_connection
+    from jeepney.wrappers import unwrap_msg
+
+    try:
+        connection = open_dbus_connection(bus="SESSION")
+    except Exception as error:
+        raise PortalUnavailable(f"no D-Bus session: {error}") from error
+
+    with connection:
+        # The request object's path is predictable: our connection name
+        # (":1.42" becomes "1_42") plus a token we choose.
+        token = f"jarvis{uuid.uuid4().hex[:8]}"
+        sender = connection.unique_name.lstrip(":").replace(".", "_")
+        request_path = f"/org/freedesktop/portal/desktop/request/{sender}/{token}"
+
+        rule = MatchRule(type="signal", interface="org.freedesktop.portal.Request",
+                         member="Response", path=request_path)
+        unwrap_msg(connection.send_and_get_reply(message_bus.AddMatch(rule)))
+
+        with connection.filter(rule) as responses:
+            portal = DBusAddress("/org/freedesktop/portal/desktop",
+                                 bus_name="org.freedesktop.portal.Desktop",
+                                 interface="org.freedesktop.portal.Screenshot")
+            # interactive=False: take the whole screen without showing GNOME's
+            # "choose an area" window. The first argument "" is a parent window id.
+            options = {"handle_token": ("s", token), "interactive": ("b", False)}
+            call = new_method_call(portal, "Screenshot", "sa{sv}", ("", options))
+            try:
+                unwrap_msg(connection.send_and_get_reply(call, timeout=5))
+            except (DBusErrorResponse, TimeoutError) as error:
+                raise PortalUnavailable(str(error)) from error
+
+            # Wait for the answer. This raises TimeoutError if nobody answers.
+            signal = connection.recv_until_filtered(responses, timeout=timeout)
+
+    response_code, results = signal.body
+    if response_code != 0:   # 0 = success, 1 = user said no, 2 = other failure
+        return None
+    return results["uri"][1]   # each result is (type, value); the URI is a string
 
 
 def _mss_screenshot(path: Path) -> bool:
