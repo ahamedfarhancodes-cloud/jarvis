@@ -9,7 +9,7 @@
 user_title: "sir"            # how Jarvis addresses you ("sir", "boss", your name...)
 
 # Names and words Whisper should expect, so it spells them right.
-whisper_prompt: "Your Name, Jarvis, your college, your city, VS Code, YouTube, Claude, to-do list."
+whisper_prompt: "Your Name, Jarvis, your college, your city, VS Code, YouTube, Claude, to-do list, reminder."
 
 # Ubuntu: set to false to build without Claude Code's sandbox (no question asked).
 # build_sandbox: false

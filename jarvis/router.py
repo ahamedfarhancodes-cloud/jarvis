@@ -71,6 +71,9 @@ APP_LIKE = r"(?:the )?(.+?)(?: app| application)?"
 PROJECT_WORDS = (r"(?:project|app|application|website|web ?site|web ?app|web ?page|site|script"
                  r"|game|tool|program|bot|api|server|extension|cli|dashboard|page)")
 PERCENT = r"(\d{1,3})(?: ?%| percent)?"
+# "reminder" as Whisper may write it: "remainder", "remind her", or a plural.
+REMINDER = r"(?:reminders?|remainders?|remind her)"
+REMINDERS = r"(?:reminders|remainders)"      # only a plural: "clear my reminders"
 DEVICE_WORDS = r"(?:louder|quieter|softer|brighter|dimmer|volume|brightness|mute|unmute)"
 # "make it ", "make the screen a bit ", or nothing; then the comparison word.
 MAKE_IT = r"(?:make (?:it|the screen|the sound|the volume) )?(?:a (?:bit|little) |much )?"
@@ -202,15 +205,18 @@ ROUTES = [
     (r"(?:set |start )?(?:a |an )?(?:(?:\S+ ){1,4}(?:seconds?|minutes?|hours?|mins?) )?timer(?: for .+)?",
      lambda m, t: reminders.add_timer(m.group(0), t)),
     # list / clear / cancel come before "reminder ..." (which would set a new one).
-    (r"(?:list|show|read|tell)(?: me)?(?: all)? my reminders|what are my reminders"
-     r"|what reminders do i have|do i have any reminders|(?:my|any) reminders",
+    # REMINDER also accepts what Whisper mishears ("remainder", "remind her").
+    (rf"(?:list|show|read|tell)(?: me)?(?: all)? my {REMINDER}|what are my {REMINDER}"
+     rf"|what {REMINDER} do i have|do i have any {REMINDER}|(?:my|any) {REMINDERS}",
      lambda m, t: reminders.list_reminders(t)),
-    (r"(?:clear|delete|remove|cancel) (?:all )?(?:of )?(?:my |the )?reminders",
+    # Clearing everything needs "all" or a plural, so "cancel the remainder"
+    # (one reminder, misheard) can never wipe them all.
+    (rf"(?:clear|delete|remove|cancel) (?:all (?:of )?(?:my |the )?{REMINDER}|(?:my |the )?{REMINDERS})",
      lambda m, t: reminders.clear_reminders(t)),
-    (r"(?:cancel|delete|remove) (?:the |my )?reminder(?: (?:about|to|for|that says|called) (.+))?"
-     r"|(?:cancel|delete|remove) (?:the |my )?(.+?) reminder",
+    (rf"(?:cancel|delete|remove) (?:the |my )?{REMINDER}(?: (?:about|to|for|that says|called) (.+))?"
+     rf"|(?:cancel|delete|remove) (?:the |my )?(.+?) {REMINDER}",
      lambda m, t: reminders.cancel_reminder(_first_group(m) or "", t)),
-    (r"(?:remind me|set a reminder(?: for)?|reminder) (.+)",
+    (rf"(?:remind me|set an? {REMINDER}(?: for)?|{REMINDER}) (.+)",
      lambda m, t: reminders.add_reminder(m.group(1), t)),
 
     # --- location (lasts until midnight) ---

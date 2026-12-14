@@ -77,7 +77,8 @@ Rules:
   'brightness up', 'brightness down', 'set brightness to 70', 'play music', 'pause',
   'next song', 'open VS Code', 'open the terminal', 'open github.com', 'take a screenshot',
   'lock the screen', 'set a timer for 10 minutes', 'remind me at 5 pm to ...',
-  'take a note ...', 'what's the weather', 'brief me' (the news briefing).
+  'take a note ...', 'what's the weather', 'brief me' (the news briefing),
+  'list my reminders', 'cancel the reminder about ...', 'clear all reminders'.
 - Never talk about permissions, tools, settings or modes, even if something is refused.
 
 The user said: {question}"""

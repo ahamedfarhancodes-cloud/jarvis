@@ -30,7 +30,7 @@ DEFAULTS = {
     "user_title": "sir",
     "wake_threshold": 0.5,
     "whisper_model": "base.en",
-    "whisper_prompt": "Jarvis, VS Code, YouTube, Ubuntu, Claude, to-do list, todo app.",
+    "whisper_prompt": "Jarvis, VS Code, YouTube, Ubuntu, Claude, to-do list, todo app, reminder.",
     "voice": "en-GB-RyanNeural",
     "projects_dir": "~/JarvisProjects",
     "build_sandbox": True,

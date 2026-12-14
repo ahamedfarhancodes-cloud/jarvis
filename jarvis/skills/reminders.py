@@ -331,12 +331,36 @@ def list_reminders(title: str, now: datetime = None) -> str:
     return reply
 
 
+# Words that say nothing about WHICH reminder you mean.
+MATCH_FILLER = {"the", "a", "an", "my", "to", "about", "for", "that", "of", "one"}
+
+
+def _match_words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in MATCH_FILLER]
+
+
+def _same_word(said: str, saved: str) -> bool:
+    """'call' = 'call'; 'calling' ~ 'call' (one starts the other); 'assignmnt' ~ 'assignment'."""
+    if said == saved:
+        return True
+    if min(len(said), len(saved)) >= 3 and (said.startswith(saved) or saved.startswith(said)):
+        return True
+    # Small spelling slips from Whisper. Whole words only, so "dad" never matches "mom".
+    return len(said) >= 5 and difflib.SequenceMatcher(None, said, saved).ratio() >= 0.8
+
+
 def _match_score(about: str, label: str) -> float:
-    """How well what you said matches a reminder: 1.0 if every word you said is in it."""
-    about_words = about.split()
-    if about_words and all(word in label.split() for word in about_words):
-        return 1.0
-    return difflib.SequenceMatcher(None, about, label).ratio()
+    """
+    The share of the words you said that appear in the reminder (0.0 to 1.0).
+    "call home" vs "call home tonight" -> 1.0: extra words in the reminder don't matter.
+    "call dad" vs "call mom" -> 0.5: half isn't enough (cancel_reminder needs 0.6).
+    """
+    said = _match_words(about)
+    saved = _match_words(label)
+    if not said:
+        return 0.0
+    found = sum(1 for word in said if any(_same_word(word, other) for other in saved))
+    return found / len(said)
 
 
 def cancel_reminder(about: str, title: str) -> str:
@@ -353,7 +377,9 @@ def cancel_reminder(about: str, title: str) -> str:
                 return f"Which reminder should I cancel, {title}?"
             best = reminders_only[0]
         else:
-            best = max(reminders_only, key=lambda i: _match_score(about, i["label"]))
+            # Best match first; if two match equally, the one with fewer extra words.
+            best = max(reminders_only, key=lambda i: (_match_score(about, i["label"]),
+                                                      -len(_match_words(i["label"]))))
             if _match_score(about, best["label"]) < 0.6:
                 return f"I couldn't find a reminder about {about}, {title}."
         # Copies with exactly the same words go too: you meant that reminder.

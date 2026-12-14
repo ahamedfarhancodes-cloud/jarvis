@@ -212,6 +212,71 @@ def test_cancel_removes_exact_copies():
     assert [i["label"] for i in saved_items()] == ["call dad"]
 
 
+# ---------- what Whisper mishears: "remainder", "remind her", plurals ----------
+
+def test_live_bug_cancel_the_remainder():
+    add_at("call home tonight", 15, 20)
+    add_at("call mom", 15, 17)
+    assert router.handle("Cancel the remainder about call home.") == (
+        "Okay sir, I've cancelled the reminder: call home tonight.")
+    assert [i["label"] for i in saved_items()] == ["call mom"]
+
+
+@pytest.mark.parametrize("text", ["Cancel the remind her about mom.", "Delete my call mom remainder",
+                                  "Remove the reminders about calling mom"])
+def test_cancel_with_misheard_word(three_reminders, text):
+    assert router.handle(text) == "Okay sir, I've cancelled the reminder: call mom."
+
+
+@pytest.mark.parametrize("text", ["List my remainders.", "What are my remainders?",
+                                  "Do I have any reminder?", "Read my remind her"])
+def test_list_with_misheard_word(text):
+    assert router.handle(text) == "You have no reminders, sir."
+
+
+@pytest.mark.parametrize("text", ["Clear all remainders.", "Delete all my remainder", "Cancel my remainders"])
+def test_clear_with_misheard_word(three_reminders, text):
+    assert router.handle(text) == "Done, sir. I've cleared 3 reminders."
+
+
+def test_cancel_one_remainder_never_clears_all(three_reminders):
+    # Singular "remainder" with nothing after it means ONE reminder: ask which.
+    assert router.handle("Cancel the remainder.") == "Which reminder should I cancel, sir?"
+    assert len(saved_items()) == 4
+
+
+@pytest.mark.parametrize("text", ["Set a remainder at 5 pm to call mom.", "Remainder at 5 pm to call mom",
+                                  "Set a remind her at 5 pm to call mom"])
+def test_set_with_misheard_word(text):
+    assert router.handle(text).startswith("Okay sir, I'll remind you")
+    assert saved_items()[0]["label"] == "call mom"
+
+
+# ---------- loose matching ----------
+
+@pytest.mark.parametrize("said, label, matches", [
+    ("call home", "call home tonight", True),        # extra words in the reminder are fine
+    ("calling home", "call home", True),             # word endings differ
+    ("the assignmnt", "submit the assignment", True),  # small spelling slip
+    ("call dad", "call mom", False),                 # only half the words: not the same reminder
+    ("cricket", "call mom", False),
+])
+def test_loose_match(said, label, matches):
+    assert (reminders._match_score(said, label) >= 0.6) == matches
+
+
+def test_closest_reminder_wins_a_tie():
+    add_at("call home tonight", 15, 20)
+    add_at("call home", 15, 18)
+    assert router.handle("Cancel the reminder about call home") == (
+        "Okay sir, I've cancelled the reminder: call home.")
+
+
+def test_ask_prompt_lists_reminder_commands():
+    for command in ["'list my reminders'", "'cancel the reminder about ...'", "'clear all reminders'"]:
+        assert command in claude_bridge.ASK_PROMPT
+
+
 def test_cancel_unknown(three_reminders):
     assert router.handle("Cancel the reminder about cricket") == (
         "I couldn't find a reminder about cricket, sir.")
