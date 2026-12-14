@@ -19,24 +19,62 @@ so they never talk over a reply, the briefing, or a recording.
 
 Interrupting: if "hey jarvis" is heard while Jarvis is talking, Jarvis stops
 mid-sentence and listens for a new command.
-Ctrl+C exits cleanly and closes the microphone.
+
+Controlling Jarvis itself:
+    "go to sleep"       ignore everything for sleep_minutes (30), except "hey jarvis, wake up"
+    "restart yourself"  start a fresh copy and exit (e.g. after you change the code)
+    "quit"              exit (Ctrl+C does the same in a terminal)
+Only one Jarvis runs at a time: a second copy finds the lock and exits at once.
+
+When Jarvis starts at login there's no terminal, so its printed output and any
+crash before logging starts go to ~/Jarvis/startup.log (see the README).
 """
 
-import re
-import socket
-import threading
-import time
+import sys
+from pathlib import Path
 
-import psutil
+STARTUP_LOG = Path.home() / "Jarvis" / "startup.log"
 
-from jarvis import announcements, audio_in, claude_bridge, news, router, speech
-from jarvis.config import load_config
-from jarvis.logger import LOG_FILE, get_logger
-from jarvis.os_helper import os_name
-from jarvis.skills import location, reminders, time_date, weather
-from jarvis.state import read_state, write_state
+
+def _send_output_to_startup_log() -> None:
+    """
+    Started by pythonw.exe (Windows autostart) there's no console, so sys.stdout and
+    sys.stderr are None and print() output and crash messages would just vanish.
+    Write them to startup.log instead. This runs BEFORE the imports below, so even
+    a missing package ("No module named ...") ends up in the file.
+    (On Ubuntu, scripts/start_jarvis.sh sends the output to the same file.)
+    """
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    STARTUP_LOG.parent.mkdir(parents=True, exist_ok=True)
+    # A restart adds to the file; a fresh start begins a new one, so it never grows forever.
+    mode = "a" if "--restarted" in sys.argv else "w"
+    log_file = open(STARTUP_LOG, mode, encoding="utf-8", buffering=1)   # 1 = write each line now
+    sys.stdout = log_file
+    sys.stderr = log_file
+
+
+_send_output_to_startup_log()
+
+import re          # noqa: E402  (the imports come after the function above on purpose)
+import socket      # noqa: E402
+import threading   # noqa: E402
+import time        # noqa: E402
+from datetime import datetime   # noqa: E402
+
+import psutil      # noqa: E402
+
+from jarvis import announcements, audio_in, claude_bridge, news, os_helper, router, speech  # noqa: E402
+from jarvis.config import load_config                                  # noqa: E402
+from jarvis.logger import LOG_FILE, get_logger                         # noqa: E402
+from jarvis.skills import location, reminders, time_date, weather      # noqa: E402
+from jarvis.state import read_state, write_state                       # noqa: E402
 
 log = get_logger(__name__)
+
+LOCK_FILE = Path.home() / "Jarvis" / "jarvis.lock"
+PROJECT_DIR = Path(__file__).resolve().parent.parent
+RESTART_WAIT_SECONDS = 20     # a restarted copy waits this long for the old one to exit
 
 INTERNET_WAIT_SECONDS = 60
 # psutil.boot_time() can differ by a second or so between runs on Windows
@@ -64,8 +102,73 @@ def on_wake() -> None:
         speech.stop_speaking()
 
 
+# ---------- sleep, restart, quit ----------
+
+class StopJarvis(BaseException):
+    """
+    Raised by "quit" and "restart yourself" to leave the main loop.
+    A BaseException (like KeyboardInterrupt), not an Exception, on purpose: the
+    many "except Exception" blocks that keep Jarvis from crashing must not catch it.
+    """
+
+    def __init__(self, restart: bool):
+        super().__init__("restart" if restart else "quit")
+        self.restart = restart
+
+
+# When "go to sleep" ends (a time.monotonic() value), or None while awake.
+# A list so functions can change it without 'global'.
+_asleep_until = [None]
+
+
+def is_asleep() -> bool:
+    """True while sleeping. Wakes up by itself when the time is up."""
+    until = _asleep_until[0]
+    if until is None:
+        return False
+    if time.monotonic() >= until:
+        _asleep_until[0] = None
+        log.info("sleep time is over: listening again")
+        return False
+    return True
+
+
+def control_jarvis(action: str, title: str) -> None:
+    """Run "sleep", "wake", "restart" or "quit" (from router.lifecycle_command)."""
+    if action == "sleep":
+        minutes = load_config()["sleep_minutes"]
+        _asleep_until[0] = time.monotonic() + minutes * 60
+        log.info("going to sleep for %s minutes", minutes)
+        speech.speak(f"Going to sleep for {minutes} minutes, {title}. "
+                     f"Say hey Jarvis, wake up when you need me.")
+    elif action == "wake":
+        speech.speak(f"I'm already awake, {title}.")
+    elif action == "restart":
+        speech.speak(f"Restarting, {title}. Back in a moment.")
+        raise StopJarvis(restart=True)
+    elif action == "quit":
+        speech.speak(f"Goodbye, {title}.")
+        raise StopJarvis(restart=False)
+
+
+def handle_while_asleep(title: str) -> None:
+    """ "hey jarvis" while asleep: only "wake up" counts; anything else is ignored."""
+    text = audio_in.record_command(chime=True)
+    audio_in.wake_event.clear()
+    if router.lifecycle_command(text) == "wake":
+        _asleep_until[0] = None
+        log.info("woken up by voice")
+        speech.speak(f"I'm awake, {title}.")
+    else:
+        log.info("asleep: ignored %r", text)
+
+
 def respond(text: str, title: str) -> None:
     """Carry out one command that has already been turned into text."""
+    action = router.lifecycle_command(text)
+    if action is not None:
+        control_jarvis(action, title)
+        return
     if router.is_briefing(text):
         # A command said during the briefing (not skip/stop) comes back here.
         news.brief(title, on_other_command=lambda command: respond(command, title))
@@ -185,10 +288,25 @@ def startup_greeting(cfg: dict) -> None:
         log.exception("start-up greeting failed")
 
 
+def restart_command() -> list[str]:
+    """How to start a fresh copy: the same Python (python or pythonw), told it's a restart."""
+    return [sys.executable, "-m", "jarvis.main", "--restarted"]
+
+
 def main() -> None:
+    restarted = "--restarted" in sys.argv
+    print(f"=== Jarvis starting {datetime.now():%Y-%m-%d %H:%M:%S} ===")
+    # One Jarvis at a time. A restarted copy waits for the old one to let go.
+    wait = RESTART_WAIT_SECONDS if restarted else 0
+    if not os_helper.lock_single_instance(LOCK_FILE, wait_seconds=wait):
+        print("Jarvis is already running, so this copy is exiting.")
+        log.warning("another Jarvis is already running (lock: %s); exiting", LOCK_FILE)
+        return
+
     cfg = load_config()
     title = cfg["user_title"]
-    log.info("Jarvis starting on %s", os_name())
+    log.info("Jarvis starting on %s%s", os_helper.os_name(), " (restarted)" if restarted else "")
+    restart = False
 
     try:
         print("Loading speech model...")
@@ -199,32 +317,51 @@ def main() -> None:
         # quiet moment, and already removed from reminders.json.
         for message in reminders.take_missed(title):
             announcements.add(message)
-        print(f"Jarvis is ready. Say 'hey jarvis'. (Ctrl+C to quit; log: {LOG_FILE})")
-        startup_greeting(cfg)
+        print(f"Jarvis is ready. Say 'hey jarvis'. (Ctrl+C or say 'quit' to stop; log: {LOG_FILE})")
+        if restarted:
+            speech.speak(f"I'm back, {title}.")
+        else:
+            startup_greeting(cfg)
 
         while True:
             # wait() with a timeout instead of forever: on Windows, Ctrl+C
             # can't interrupt a wait that has no timeout.
             if not audio_in.wake_event.wait(timeout=0.2):
                 # Nothing to do: a good moment for reminders and other news.
-                announcements.speak_pending(title)
+                # Asleep: they wait (they stay in reminders.json until said).
+                if not is_asleep():
+                    announcements.speak_pending(title)
                 continue
             audio_in.wake_event.clear()
             try:
-                handle_command(title)
+                if is_asleep():
+                    handle_while_asleep(title)
+                else:
+                    handle_command(title)
             except Exception:
                 # Never crash: one short sentence out loud, details in the log.
                 log.exception("command failed")
                 speech.speak(f"Sorry {title}, something went wrong.")
 
+    except StopJarvis as stop:
+        restart = stop.restart
     except KeyboardInterrupt:
         print("\nShutting down.")
     finally:
-        # Runs on Ctrl+C and on any unexpected error: release the microphone.
+        # Runs on quit, restart, Ctrl+C and any unexpected error: release the microphone.
         speech.stop_speaking()
         audio_in.stop_wake_word()
         audio_in.stop_microphone()
+        os_helper.release_single_instance()
         log.info("Jarvis stopped")
+
+    if restart:
+        # Started after the microphone and the lock are released, so the new copy gets both.
+        try:
+            os_helper.start_detached(restart_command(), PROJECT_DIR, STARTUP_LOG)
+            log.info("started a new Jarvis: %s", restart_command())
+        except Exception:
+            log.exception("restart failed")
 
 
 if __name__ == "__main__":

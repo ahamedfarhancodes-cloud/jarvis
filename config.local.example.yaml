@@ -22,4 +22,10 @@ whisper_prompt: "Your Name, Jarvis, your college, your city, VS Code, YouTube, C
 # briefing_words: 400            # shorter briefing (700 is about 5 minutes)
 # tech_topics: [artificial intelligence, python, robotics]
 
-# shortcuts: (coming later)
+# "Go to sleep" lasts this many minutes (or until "hey jarvis, wake up").
+# sleep_minutes: 60
+
+# Full path to Claude Code. The install scripts fill this in for you.
+# claude_path: "/home/you/.local/bin/claude"        (Windows: 'C:\Users\you\.local\bin\claude.exe')
+
+# Your shortcuts ("open dsa notes") are in shortcuts.yaml, not here.

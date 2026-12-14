@@ -17,6 +17,14 @@ build_sandbox: true
 research_dir: "~/Jarvis/research"    # saved research reports
 notes_file: "~/Jarvis/notes.md"      # "take a note" goes here
 
+# Full path to the claude program, if Jarvis can't find it by itself (e.g. when it
+# starts at login with a shorter PATH). The install scripts fill this in for you,
+# in config.local.yaml. "" = look for "claude" on the PATH.
+claude_path: ""
+
+# "Go to sleep": stop listening for this many minutes, or until "hey jarvis, wake up".
+sleep_minutes: 30
+
 # Your own links, files, folders and apps ("open dsa notes"). Not in git; made from
 # shortcuts.example.yaml the first time. A relative path means next to this file.
 shortcuts_file: "shortcuts.yaml"

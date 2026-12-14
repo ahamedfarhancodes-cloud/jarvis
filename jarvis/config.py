@@ -38,6 +38,8 @@ DEFAULTS = {
     "notes_file": "~/Jarvis/notes.md",
     "location_override": "",
     "shortcuts_file": "shortcuts.yaml",   # a relative path means next to config.yaml
+    "claude_path": "",          # full path to claude; "" = find it on the PATH
+    "sleep_minutes": 30,        # "go to sleep" lasts this long (or until "wake up")
     "briefing_enabled": True,
     "briefing_words": 700,
     "tech_topics": ["artificial intelligence", "programming", "open source", "developer tools"],

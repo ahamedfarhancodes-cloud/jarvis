@@ -129,6 +129,14 @@ class ClaudeFailed(Exception):
 
 def find_claude():
     """Full path to the claude program, or None if it isn't installed."""
+    # config claude_path first: at login Jarvis may start with a shorter PATH
+    # than your terminal has, so "claude" alone might not be found.
+    configured = str(load_config().get("claude_path") or "").strip()
+    if configured:
+        path = Path(configured).expanduser()
+        if path.exists():
+            return str(path)
+        log.warning("claude_path %s doesn't exist; looking on the PATH instead", path)
     return shutil.which("claude")
 
 

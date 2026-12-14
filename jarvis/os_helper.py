@@ -20,6 +20,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from pathlib import Path
 from urllib.parse import unquote, urlparse
@@ -294,6 +295,95 @@ def new_process_group() -> dict:
         return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
     else:
         return {"start_new_session": True}   # the new group's id = the program's pid
+
+
+# ---------- one Jarvis at a time, and restarting ----------
+
+# The open lock file. Kept here so it isn't closed (which would release the lock)
+# while Jarvis runs. The system releases the lock by itself when Jarvis exits,
+# even after a crash, so a stale lock file can never block the next start.
+_lock_file = None
+
+
+def _try_lock(handle) -> bool:
+    """Lock the open file without waiting. True if we got it."""
+    if is_windows():
+        import msvcrt                     # Windows-only module
+        try:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)   # lock the first byte
+            return True
+        except OSError:
+            return False
+    else:
+        import fcntl                      # Linux-only module
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            return False
+
+
+def lock_single_instance(path: Path, wait_seconds: float = 0) -> bool:
+    """
+    Take the "Jarvis is running" lock. Returns False if another Jarvis holds it.
+    wait_seconds: keep trying this long (a restart waits for the old copy to exit).
+    """
+    global _lock_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # "a+": open without emptying the file, so we never wipe the running copy's pid.
+    handle = open(path, "a+", encoding="utf-8")
+    deadline = time.monotonic() + wait_seconds
+    while not _try_lock(handle):
+        if time.monotonic() >= deadline:
+            handle.close()
+            return False
+        time.sleep(0.5)
+    # We hold the lock: note our process id in it (handy when checking by hand).
+    handle.seek(0)
+    handle.truncate()
+    handle.write(str(os.getpid()))
+    handle.flush()
+    _lock_file = handle
+    return True
+
+
+def release_single_instance() -> None:
+    """Let go of the lock now (a restarted Jarvis is waiting for it)."""
+    global _lock_file
+    if _lock_file is None:
+        return
+    if is_windows():
+        # Windows doesn't promise to release a lock the moment the file closes,
+        # so unlock the byte first.
+        import msvcrt
+        try:
+            _lock_file.seek(0)
+            msvcrt.locking(_lock_file.fileno(), msvcrt.LK_UNLCK, 1)
+        except OSError:
+            pass
+    else:
+        pass                              # Linux: closing the file releases the flock
+    _lock_file.close()
+    _lock_file = None
+
+
+def start_detached(command: list[str], cwd: Path, log_path: Path) -> None:
+    """
+    Start a program that keeps running after Jarvis exits (for "restart yourself"),
+    with its output appended to log_path.
+    """
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(log_path, "a", encoding="utf-8") as log_file:
+        if is_windows():
+            # DETACHED_PROCESS: no console window, not tied to ours.
+            flags = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+            subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log_file,
+                             stderr=subprocess.STDOUT, creationflags=flags)
+        else:
+            # start_new_session: closing the terminal Jarvis ran in won't stop the new one.
+            subprocess.Popen(command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=log_file,
+                             stderr=subprocess.STDOUT, start_new_session=True)
 
 
 def kill_process_tree(process) -> None:

@@ -280,6 +280,33 @@ BRIEFING = re.compile(
     r"|(?:the )?news(?: today| please)?|what(?:'s| is) happening (?:in the world|today)")
 
 
+# Commands about Jarvis itself. main.py runs these (they change its main loop).
+# Matched on the plain words WITHOUT clean(): clean() drops a trailing "jarvis",
+# and "restart jarvis" must not turn into "restart" (that restarts the computer).
+LIFECYCLE = [
+    ("sleep", re.compile(r"(?:go to sleep|go to bed|sleep|take a nap|stop listening)(?: for (?:a while|now))?")),
+    ("wake", re.compile(r"wake up|start listening(?: again)?|i'm back")),
+    ("restart", re.compile(r"restart (?:yourself|jarvis)|reboot (?:yourself|jarvis)|reload yourself")),
+    ("quit", re.compile(r"quit(?: jarvis)?|exit(?: jarvis)?|close jarvis|stop jarvis"
+                        r"|shut (?:yourself|jarvis) down|turn (?:yourself|jarvis) off|go offline")),
+]
+
+
+def lifecycle_command(text: str):
+    """ "sleep", "wake", "restart", "quit", or None for any other command."""
+    words = re.sub(r"[^a-z' ]", " ", text.lower()).split()
+    # Leading "hey jarvis, please ..." and a trailing "please" don't change the meaning.
+    while words and words[0] in ("hey", "ok", "okay", "jarvis", "please"):
+        words = words[1:]
+    if words and words[-1] == "please":
+        words = words[:-1]
+    command = " ".join(words)
+    for name, pattern in LIFECYCLE:
+        if pattern.fullmatch(command):
+            return name
+    return None
+
+
 def is_briefing(text: str) -> bool:
     """True if the command asks for the news briefing."""
     return BRIEFING.fullmatch(clean(text)) is not None
