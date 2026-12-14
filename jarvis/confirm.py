@@ -25,11 +25,12 @@ ACTION_WORDS = {
     # The whole phrase, so "confirm build" alone doesn't count.
     "build_unsandboxed": ["build without sandbox", "build without the sandbox",
                           "build without a sandbox"],
+    "delete_project": ["delete project", "delete the project"],
 }
 
 # How Jarvis says each action out loud in "Say confirm ___ to go ahead."
 SPOKEN = {"shutdown": "shut down", "restart": "restart", "logout": "log out", "delete": "delete",
-          "build_unsandboxed": "build without sandbox"}
+          "build_unsandboxed": "build without sandbox", "delete_project": "delete project"}
 
 
 def _speak(text: str) -> None:

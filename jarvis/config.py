@@ -24,7 +24,7 @@ DEFAULTS = {
     "user_title": "sir",
     "wake_threshold": 0.5,
     "whisper_model": "base.en",
-    "whisper_prompt": "Farhan, Jarvis, VIT, DSA, VS Code, YouTube, Ubuntu, Claude.",
+    "whisper_prompt": "Farhan, Jarvis, VIT, DSA, VS Code, YouTube, Ubuntu, Claude, to-do list, todo app.",
     "voice": "en-GB-RyanNeural",
     "projects_dir": "~/JarvisProjects",
     "build_sandbox": True,

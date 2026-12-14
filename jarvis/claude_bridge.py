@@ -68,6 +68,11 @@ Rules:
 - If the answer could have changed recently (news, prices, scores, weather, releases,
   who holds a job), search the web before answering.
 - If this sounds like a follow-up, use the earlier conversation to understand it.
+- This is Jarvis's voice question-and-answer mode. Here you can't open, create or change
+  any files, folders or projects. If the user asks you to make or change files, code or a
+  project, reply with exactly this one sentence and nothing else:
+  Say "in the project", then what to change, and I'll do it in build mode, {title}.
+- Never talk about permissions, tools, settings or modes, even if something is refused.
 
 The user said: {question}"""
 
@@ -483,13 +488,34 @@ _build = {"project": None, "status": None, "started": None, "finished": None,
 _build_lock = threading.Lock()
 
 
+# Languages and frameworks: left off the END of a folder name, because they
+# say how it's built, not what it is ("todo list website html css" -> "todo-list-website").
+# At the start they stay: "python script ..." is a fine name.
+TECH_WORDS = {"html", "css", "javascript", "js", "typescript", "ts", "python", "react", "vue",
+              "angular", "svelte", "node", "nodejs", "express", "flask", "django", "fastapi",
+              "java", "c", "cpp", "rust", "go", "sql", "sqlite", "tailwind", "bootstrap", "vanilla"}
+
+
+def _drop_tech_at_end(words: list[str]) -> list[str]:
+    while words and words[-1] in TECH_WORDS:
+        words = words[:-1]
+    return words
+
+
 def project_name(request: str) -> str:
-    """Turn "a simple todo app with react" into a short folder name: "todo-app-react"."""
+    """Turn "build a to-do list website with HTML, CSS and JavaScript" into "todo-list-website"."""
+    request = request.lower()
+    # "to-do" (or Whisper's "to do list") is one word. Without this, "to" and
+    # "do" are both filler words and the name loses its most important part.
+    request = re.sub(r"\bto-do\b|\bto do(?= (?:list|app|website|site|manager|tracker))", "todo", request)
     # Only the first part names the project: in "build X, then run it", skip "then run it".
-    request = re.split(r",| then ", request.lower())[0]
+    request = re.split(r",| then ", request)[0]
     words = re.findall(r"[a-z0-9]+", request)
     keep = [w for w in words if w not in NAME_FILLER and not w.isdigit()]
-    return slugify(" ".join(keep[:4]))
+    keep = _drop_tech_at_end(keep)
+    # Cutting to 4 words can leave tech words at the new end, so drop them again.
+    keep = _drop_tech_at_end(keep[:4])
+    return slugify(" ".join(keep))
 
 
 def _projects_dir() -> Path:
@@ -755,6 +781,61 @@ def open_project(title: str) -> str:
     if not os_helper.open_in_vscode(folder):
         return f"Sorry {title}, I couldn't find VS Code on this computer."
     return f"Opening {_spoken_name(folder)} in VS Code, {title}."
+
+
+def rename_project(new_name: str, title: str) -> str:
+    """Answer "rename the project to X": rename the folder and remember the new name."""
+    folder = active_project()
+    if folder is None:
+        return f"There's no active project, {title}."
+    if _is_building():
+        return f"I can't rename it while it's building, {title}. Wait for the build or cancel it."
+    slug = slugify(new_name)
+    target = folder.parent / slug
+    if target == folder:
+        return f"It's already called {_spoken_name(folder)}, {title}."
+    if target.exists():
+        return f"There's already a project called {_spoken_name(target)}, {title}."
+    folder.rename(target)
+    _set_active_project(target)
+    log.info("renamed project %s -> %s", folder, target)
+    # Claude Code keeps its chats per folder, so the next follow-up starts a
+    # new chat. Claude can still read every file, so nothing is lost.
+    return (f"Renamed to {_spoken_name(target)}, {title}. "
+            "Claude will start a fresh chat for it, but all the files are there.")
+
+
+def delete_project(title: str) -> str:
+    """Answer "delete the project": only after "confirm delete project"."""
+    folder = active_project()
+    if folder is None:
+        return f"There's no active project, {title}."
+    if _is_building():
+        return f"I can't delete it while it's building, {title}. Cancel the build first."
+    # Safety net: only ever delete a folder directly inside projects_dir.
+    if folder.resolve().parent != _projects_dir().resolve():
+        log.error("refusing to delete %s: not directly inside projects_dir", folder)
+        return f"Sorry {title}, that didn't work."
+    reason = f"This deletes {_spoken_name(folder)} and all its files."
+    if not confirm.confirmed("delete_project", reason=reason):
+        return f"Okay {title}, I kept it."
+    os_helper.delete_folder(folder)
+    state = read_state()
+    state.pop("active_project", None)
+    write_state(state)
+    log.info("deleted project %s", folder)
+    return f"Deleted {_spoken_name(folder)}, {title}."
+
+
+def change_follow_up(text: str, title: str):
+    """
+    "make it dark", "fix the website", "remove the login button from the app":
+    a build follow-up, but ONLY if there is an active project. Returns None
+    otherwise, so the router keeps looking (and it goes to ask()).
+    """
+    if active_project() is None:
+        return None
+    return build_follow_up(text, title)
 
 
 def switch_project(spoken: str, title: str) -> str:

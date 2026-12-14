@@ -292,7 +292,12 @@ def run_now(monkeypatch):
 
 
 @pytest.mark.parametrize("request_text, name", [
-    ("build a simple todo app with react", "todo-app-react"),
+    ("build a simple todo app with react", "todo-app"),
+    ("build a to-do list website with html, css and javascript", "todo-list-website"),
+    ("build a to-do list website with html css and javascript", "todo-list-website"),
+    ("build a to do list app", "todo-list-app"),
+    ("make a chess game in python and javascript", "chess-game"),
+    ("build a python script that renames photos", "python-script-renames-photos"),   # tech at the START stays
     ("make me a website for my portfolio", "website-portfolio"),
     ("create a python script to rename my photos", "python-script-rename-photos"),
     ("build a python script that prints the first 10 fibonacci numbers, then run it",
@@ -538,3 +543,178 @@ def test_git_init_ignores_the_cache(monkeypatch, tmp_path):
     monkeypatch.undo()
     claude_bridge._git_init(tmp_path)
     assert (tmp_path / ".gitignore").read_text() == ".jarvis-cache/\n"
+
+
+# ---------- live-test fixes: ask prompt, rename, delete, natural follow-ups ----------
+
+def test_ask_prompt_explains_voice_mode():
+    FakeProcess.outputs = [answer("ok")]
+    claude_bridge.ask("add dark mode to my website")
+    prompt = FakeProcess.launched[0][2]
+    assert "voice question-and-answer mode" in prompt
+    assert "can't open, create or change" in prompt
+    assert 'Say "in the project", then what to change, and I\'ll do it in build mode, sir.' in prompt
+    assert "Never talk about permissions" in prompt
+
+
+def make_project(fake_claude, name="todo-list-website"):
+    folder = fake_claude / "projects" / name
+    folder.mkdir()
+    (folder / "index.html").write_text("<h1>hi</h1>")
+    state.write_state({"active_project": name, "location": {"city": "Vellore"}})
+    return folder
+
+
+def test_rename_project(fake_claude):
+    old = make_project(fake_claude)
+    reply = claude_bridge.rename_project("my tasks", "sir")
+    assert reply == "Renamed to my tasks, sir. Claude will start a fresh chat for it, but all the files are there."
+    new = fake_claude / "projects" / "my-tasks"
+    assert not old.exists() and (new / "index.html").exists()
+    assert state.read_state() == {"active_project": "my-tasks", "location": {"city": "Vellore"}}
+
+
+def test_rename_refusals(fake_claude):
+    assert claude_bridge.rename_project("x", "sir") == "There's no active project, sir."
+    make_project(fake_claude)
+    (fake_claude / "projects" / "taken").mkdir()
+    assert claude_bridge.rename_project("Taken", "sir") == "There's already a project called taken, sir."
+    claude_bridge._build.update(project="todo-list-website", status="running")
+    assert claude_bridge.rename_project("new name", "sir").startswith("I can't rename it while it's building")
+    assert (fake_claude / "projects" / "todo-list-website").exists()
+
+
+def test_delete_project_needs_the_exact_phrase(fake_claude, heard):
+    folder = make_project(fake_claude)
+    for wrong in ["yes", "delete", "confirm", "confirm delete"]:
+        heard.reply = wrong
+        assert claude_bridge.delete_project("sir") == "Okay sir, I kept it."
+        assert folder.exists()
+    assert heard.asked[0] == "This deletes todo list website and all its files. Say confirm delete project to go ahead."
+
+    heard.reply = "Confirm, delete project."
+    assert claude_bridge.delete_project("sir") == "Deleted todo list website, sir."
+    assert not folder.exists()
+    assert state.read_state() == {"location": {"city": "Vellore"}}   # other settings kept
+
+
+def test_delete_project_with_git_folder(fake_claude, heard, monkeypatch):
+    folder = make_project(fake_claude)
+    monkeypatch.undo()   # real git, real delete
+    monkeypatch.setattr(claude_bridge, "load_config",
+                        lambda: {"user_title": "sir", "projects_dir": fake_claude / "projects"})
+    monkeypatch.setattr(state, "STATE_FILE", fake_claude / "state.json")
+    monkeypatch.setattr(confirm, "speak_fn", lambda text: None)
+    monkeypatch.setattr(confirm, "listen_fn", lambda: "confirm delete project")
+    claude_bridge._git_init(folder)
+    assert claude_bridge.delete_project("sir") == "Deleted todo list website, sir."
+    assert not folder.exists()
+
+
+def test_delete_refused_while_building(fake_claude, heard):
+    make_project(fake_claude)
+    claude_bridge._build.update(project="todo-list-website", status="running")
+    assert claude_bridge.delete_project("sir") == "I can't delete it while it's building, sir. Cancel the build first."
+    assert heard.asked == []
+
+
+def test_change_follow_up_needs_an_active_project(fake_claude, monkeypatch):
+    started = []
+    monkeypatch.setattr(claude_bridge, "build_follow_up", lambda text, title: started.append(text) or "following up")
+    assert claude_bridge.change_follow_up("make it dark", "sir") is None      # no project: not mine
+    make_project(fake_claude)
+    assert claude_bridge.change_follow_up("make it dark", "sir") == "following up"
+    assert started == ["make it dark"]
+
+
+# ---------- routing for the new phrases ----------
+
+@pytest.fixture
+def routes(monkeypatch):
+    """Replace every project function with one that just says which was called."""
+    for name in ["rename_project", "switch_project", "build_follow_up", "build_new"]:
+        monkeypatch.setattr(claude_bridge, name, lambda text, title, name=name: (name, text))
+    monkeypatch.setattr(claude_bridge, "delete_project", lambda title: ("delete_project",))
+    monkeypatch.setattr(claude_bridge, "ask", lambda *a, **k: pytest.fail("router must not call ask"))
+
+
+@pytest.mark.parametrize("text, call", [
+    ("Rename the project to my tasks.", ("rename_project", "my tasks")),
+    ("Jarvis, rename this project as task tracker", ("rename_project", "task tracker")),
+    ("Call the project weekend planner.", ("rename_project", "weekend planner")),
+    ("Rename it to To-Do List Website.", ("rename_project", "to-do list website")),
+    ("Delete the project.", ("delete_project",)),
+    ("Delete my current project", ("delete_project",)),
+    ("Build a to-do list website with HTML, CSS and JavaScript.",
+     ("build_new", "build a to-do list website with html css and javascript")),
+])
+def test_rename_delete_build_phrases(text, call, routes):
+    assert router.handle(text) == call
+
+
+@pytest.mark.parametrize("text", [
+    "Make it dark mode.",
+    "Add a search bar to it.",
+    "Change the background of the website to blue.",
+    "Fix the app, the button doesn't work.",
+    "Remove the footer from the website.",
+    "Make the project load faster.",
+    "Can you change the title of the page to My Tasks?",
+    "Rename the main heading of the site to Today.",
+    "Add a dark mode button to my to-do website.",
+    "Fix this broken app.",
+])
+def test_change_sentences_go_to_the_active_project(text, routes, fake_claude):
+    make_project(fake_claude)
+    name, instruction = router.handle(text)
+    assert name == "build_follow_up"
+    assert instruction == router.clean(text)
+
+
+@pytest.mark.parametrize("text", [
+    "Make it dark mode.",
+    "Fix the website.",
+])
+def test_change_sentences_without_a_project_go_to_claude(text, routes, monkeypatch):
+    monkeypatch.setattr(claude_bridge, "ask", lambda *a, **k: "asked")
+    assert router.handle(text) is None       # main.py then calls ask()
+
+
+@pytest.mark.parametrize("text", [
+    "What time is it?",                    # "it" but no change verb
+    "How is it going?",
+    "Who made the website Wikipedia?",     # "made" isn't "make"
+    "Make a note to fix the website.",     # notes still win
+])
+def test_not_project_changes(text, routes, fake_claude, monkeypatch, calls_safe):
+    make_project(fake_claude)
+    result = router.handle(text)
+    assert not (isinstance(result, tuple) and result[0] == "build_follow_up")
+
+
+@pytest.fixture
+def calls_safe(monkeypatch, tmp_path):
+    """Notes and the clock are real local commands here; keep them off the real files."""
+    from jarvis.skills import notes
+    monkeypatch.setattr(notes, "_notes_file", lambda: tmp_path / "notes.md")
+
+
+@pytest.mark.parametrize("text", [
+    "Make it louder.",
+    "Make it quieter please.",
+    "Make it softer.",
+    "Make it brighter.",
+    "Make the screen dimmer.",
+    "Change the volume to 30.",
+    "Fix the brightness.",
+    "Mute it.",
+    "Unmute it.",
+])
+def test_volume_and_brightness_are_never_project_changes(text, routes, fake_claude, monkeypatch):
+    from jarvis import os_helper as helper
+    for name in ["change_volume", "set_volume", "set_mute", "set_brightness"]:
+        monkeypatch.setattr(helper, name, lambda *a: True)
+    monkeypatch.setattr(helper, "get_brightness", lambda: 50)
+    make_project(fake_claude)
+    result = router.handle(text)
+    assert not (isinstance(result, tuple) and result[0] == "build_follow_up")

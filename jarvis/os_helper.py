@@ -17,6 +17,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import uuid
 from pathlib import Path
@@ -182,6 +183,21 @@ def open_in_vscode(folder: Path) -> bool:
     else:
         _start([code, str(folder)])
         return True
+
+
+def delete_folder(folder: Path) -> None:
+    """Delete a folder and everything in it."""
+    def make_writable_and_retry(function, path, error):
+        # Windows refuses to delete read-only files, and git marks the files
+        # in .git/objects read-only. Clear that flag and try again.
+        # (On Linux this doesn't come up, but it does no harm.)
+        os.chmod(path, 0o700)
+        function(path)
+
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(folder, onexc=make_writable_and_retry)
+    else:
+        shutil.rmtree(folder, onerror=make_writable_and_retry)   # older name for the same thing
 
 
 # ---------- running and stopping long jobs (Claude builds) ----------

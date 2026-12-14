@@ -71,6 +71,7 @@ APP_LIKE = r"(?:the )?(.+?)(?: app| application)?"
 PROJECT_WORDS = (r"(?:project|app|application|website|web ?site|web ?app|web ?page|site|script"
                  r"|game|tool|program|bot|api|server|extension|cli|dashboard|page)")
 PERCENT = r"(\d{1,3})(?: ?%| percent)?"
+DEVICE_WORDS = r"(?:louder|quieter|softer|brighter|dimmer|volume|brightness|mute|unmute)"
 
 ROUTES = [
     # --- time and date ---
@@ -125,6 +126,11 @@ ROUTES = [
      lambda m, t: claude_bridge.build_follow_up(m.group(0), t)),
     (r"continue (?:the |my )?project(?: (?:and|with|by) (.+))?",
      lambda m, t: claude_bridge.build_follow_up(m.group(1) or "Continue where you left off.", t)),
+    (r"rename (?:the |my |this )?project (?:to|as) (.+)|call (?:the |my |this )?project (.+)"
+     r"|rename it (?:to|as) (.+)",
+     lambda m, t: claude_bridge.rename_project(_first_group(m), t)),
+    (r"delete (?:the |my |this )?(?:current |active )?project",
+     lambda m, t: claude_bridge.delete_project(t)),
 
     # --- websites, search and YouTube (before "open <app>" and plain "play") ---
     (r"(?:open|go to|launch) ([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|in|io|dev|ai|edu|co))",
@@ -198,6 +204,16 @@ ROUTES = [
     # programs" isn't a build: "programs" isn't one of the PROJECT_WORDS).
     (rf"(?:build|create|make)(?: me)? (?:a|an) (?:\S+ ){{0,3}}{PROJECT_WORDS}\b.*",
      lambda m, t: claude_bridge.build_new(m.group(0), t)),
+
+    # --- a change to the active project, said naturally ("make it dark",
+    # "fix the website", "add a button to my to-do website"). Very last, so every
+    # local command wins first. If there's no active project, change_follow_up
+    # returns None and it goes to Claude. Sound and screen words are left out,
+    # so "make it louder" is never sent to the project.
+    (rf"(?!.*\b{DEVICE_WORDS}\b)"
+     rf"(?=.*\b(?:add|change|fix|make|rename|remove)\b)"
+     rf"(?=.*\b(?:it|(?:the|my|this)(?: \S+){{0,2}} {PROJECT_WORDS})\b).+",
+     lambda m, t: claude_bridge.change_follow_up(m.group(0), t)),
 ]
 
 # Compile once at start-up (faster than re-reading the patterns every time).
