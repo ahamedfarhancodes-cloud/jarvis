@@ -1,5 +1,194 @@
 """
-router.py - decides what to do with a sentence: fast local regex commands first, otherwise Claude.
+router.py - decides whether a command is a fast local one.
 
-Placeholder: not built yet (scaffold only).
+    handle(text) -> the reply to speak, or None if no local command matches
+                    (main.py will send those to Claude in a later step)
+
+How it works:
+  1. clean() tidies what Whisper wrote: lower case, no end punctuation, and
+     no filler like "Jarvis, can you please ..." at the start or end.
+  2. The cleaned text is checked against ROUTES, a list of
+     (regular expression, function) pairs, top to bottom. The first pattern
+     that matches the WHOLE command runs its function, which makes the reply.
+     A function can return None to say "not mine after all" (e.g. "open"
+     with an app we don't know), and the search carries on down the list.
+
+Patterns must match the whole command on purpose: "what time is it" is a
+local command, but "what time is it in Tokyo" isn't, so it goes to Claude
+instead of getting a wrong answer.
 """
+
+import re
+
+from jarvis.config import load_config
+from jarvis.logger import get_logger
+from jarvis.skills import location, notes, power, reminders, system, time_date, weather, web
+
+log = get_logger(__name__)
+
+# Removed from the START or END of a command (never from the middle, so a
+# note like "take a note: please call mom" keeps its "please").
+LEADING_FILLER = ["hey", "hi", "ok", "okay", "jarvis", "please", "can you", "could you",
+                  "would you", "will you", "can u", "i want you to", "i'd like you to"]
+TRAILING_FILLER = ["please", "jarvis", "for me", "thanks", "thank you", "now"]
+
+CAPABILITIES = ("I can tell the time and weather, open apps and websites, search Google "
+                "and YouTube, play music, and control volume, brightness and the screen. "
+                "I can also take notes, set timers and reminders, and answer anything "
+                "else with Claude.")
+
+
+def clean(text: str) -> str:
+    text = text.lower().strip()
+    text = re.sub(r"\b([ap])\.m\.", r"\1m", text)              # "5 p.m." -> "5 pm"
+    text = re.sub(r"\s+dot\s+(com|org|net|in|io|dev|ai|edu)\b", r".\1", text)  # "github dot com"
+    text = re.sub(r"[,!?;\"]", " ", text)                       # commas etc. -> spaces
+    text = re.sub(r"\s+", " ", text).strip(" .")                # end full stops; keep "github.com"
+
+    # Strip filler words from both ends until nothing more changes.
+    changed = True
+    while changed:
+        changed = False
+        for word in LEADING_FILLER:
+            if text == word or text.startswith(word + " "):
+                text = text[len(word):].strip(" .")
+                changed = True
+        for word in TRAILING_FILLER:
+            if text == word or text.endswith(" " + word):
+                text = text[: len(text) - len(word)].strip(" .")
+                changed = True
+    return text
+
+
+# ---------- the routes ----------
+# Each entry: (pattern, function). The function receives the regex match
+# and the user's title ("sir") and returns the reply.
+# Order matters: more specific patterns come before general ones
+# (e.g. "play X on youtube" before plain "play").
+
+APP_LIKE = r"(?:the )?(.+?)(?: app| application)?"
+PERCENT = r"(\d{1,3})(?: ?%| percent)?"
+
+ROUTES = [
+    # --- time and date ---
+    (r"(?:what(?:'s| is) the time|what time is it|tell me the time|time)(?: now| right now)?",
+     lambda m, t: time_date.tell_time(t)),
+    (r"(?:what(?:'s| is) (?:the |today's )?date|what date is it|today's date)(?: today)?",
+     lambda m, t: time_date.tell_date(t)),
+    (r"(?:what day is (?:it|today)|what(?:'s| is) the day|which day is (?:it|today))(?: today)?",
+     lambda m, t: time_date.tell_day(t)),
+
+    # --- help ---
+    (r"what can you do|what are your (?:skills|features|commands)|help",
+     lambda m, t: CAPABILITIES),
+
+    # --- power (cancel first, so "cancel shutdown" isn't read as "shutdown") ---
+    (r"(?:cancel|abort|stop) (?:the )?(?:shutdown|shut down|restart|reboot|log ?out|log off|sign out)",
+     lambda m, t: power.cancel(t)),
+    (r"(?:shut ?down|power off|turn off)(?: the)?(?: computer| pc| laptop| system)?",
+     lambda m, t: power.power("shutdown", t)),
+    (r"(?:restart|reboot)(?: the)?(?: computer| pc| laptop| system)?",
+     lambda m, t: power.power("restart", t)),
+    (r"(?:log ?out|log off|sign out)",
+     lambda m, t: power.power("logout", t)),
+    (r"lock(?: the)?(?: screen| computer| pc| laptop)?",
+     lambda m, t: system.lock(t)),
+
+    # --- websites, search and YouTube (before "open <app>" and plain "play") ---
+    (r"(?:open|go to|launch) ([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:com|org|net|in|io|dev|ai|edu|co))",
+     lambda m, t: web.open_site(m.group(1), t)),
+    (r"play (.+?) (?:on|from) youtube",
+     lambda m, t: web.play_on_youtube(m.group(1), t)),
+    (r"search youtube for (.+)|search (?:for )?(.+?) on youtube|youtube search (?:for )?(.+)",
+     lambda m, t: web.search_youtube(_first_group(m), t)),
+    (r"search google for (.+)|search (?:for )?(.+?) on google|google (?:search )?(?:for )?(.+)|search (?:for )?(.+)",
+     lambda m, t: web.search_google(_first_group(m), t)),
+    (rf"(?:open|launch|start) {APP_LIKE}",
+     lambda m, t: web.open_app(m.group(1), t)),
+
+    # --- volume ---
+    (r"(?:turn |increase |raise )?(?:the )?volume up|(?:increase|raise) (?:the )?volume|louder",
+     lambda m, t: system.volume_up(t)),
+    (r"(?:turn |decrease |lower )?(?:the )?volume down|(?:decrease|lower|reduce) (?:the )?volume|quieter",
+     lambda m, t: system.volume_down(t)),
+    (rf"(?:set |change |turn )?(?:the )?volume (?:to |at )?{PERCENT}",
+     lambda m, t: system.volume_set(m.group(1), t)),
+    (r"unmute(?: the)?(?: volume| sound| audio)?",
+     lambda m, t: system.unmute(t)),
+    (r"mute(?: the)?(?: volume| sound| audio)?",
+     lambda m, t: system.mute(t)),
+
+    # --- brightness ---
+    (r"(?:turn |increase |raise )?(?:the )?brightness up|(?:increase|raise) (?:the )?brightness|brighter",
+     lambda m, t: system.brightness_up(t)),
+    (r"(?:turn |decrease |lower )?(?:the )?brightness down|(?:decrease|lower|reduce|dim) (?:the )?(?:brightness|screen)|dimmer",
+     lambda m, t: system.brightness_down(t)),
+    (rf"(?:set |change |turn )?(?:the )?brightness (?:to |at )?{PERCENT}",
+     lambda m, t: system.brightness_set(m.group(1), t)),
+
+    # --- music ---
+    (r"(?:play|resume)(?: the)?(?: music| song)?", lambda m, t: system.media("play", t)),
+    (r"pause(?: the)?(?: music| song)?", lambda m, t: system.media("pause", t)),
+    (r"(?:next|skip)(?: the)?(?: song| track)?", lambda m, t: system.media("next", t)),
+    (r"(?:previous|go back)(?: the)?(?: song| track)?|last (?:song|track)",
+     lambda m, t: system.media("previous", t)),
+
+    # --- screenshot ---
+    (r"(?:take )?(?:a )?screen ?shot", lambda m, t: system.screenshot(t)),
+
+    # --- notes ---
+    (r"(?:take|make|write) (?:a |down a )?note(?: that)?[.:]? (.+)|note (?:down )?(?:that )?(.+)",
+     lambda m, t: notes.take_note(_first_group(m), t)),
+    (r"(?:read|show|tell)(?: me)? my notes|what are my notes",
+     lambda m, t: notes.read_notes(t)),
+
+    # --- timers and reminders ---
+    # "set a timer for 20 minutes", "20 minute timer", "start a timer" (asks how long).
+    # The words before "timer" must be a duration, so "cancel the timer" isn't matched.
+    (r"(?:set |start )?(?:a |an )?(?:(?:\S+ ){1,4}(?:seconds?|minutes?|hours?|mins?) )?timer(?: for .+)?",
+     lambda m, t: reminders.add_timer(m.group(0), t)),
+    (r"(?:remind me|set a reminder(?: for)?|reminder) (.+)",
+     lambda m, t: reminders.add_reminder(m.group(1), t)),
+
+    # --- location (lasts until midnight) ---
+    (r"(?:i'm|i am|im) (?:in|at) (.+)|(?:set|change|update) my (?:location|city) to (.+)|my (?:location|city) is (.+)",
+     lambda m, t: location.set_location(_first_group(m), t)),
+    (r"where am i(?: right now| now)?|what(?:'s| is) my (?:current )?(?:location|city)|which city am i in",
+     lambda m, t: location.where_am_i(t)),
+
+    # --- weather ---
+    (r"(?:(?:what(?:'s| is)|how(?:'s| is)) )?(?:the )?weather(?: like)?(?: (?:today|now|outside|right now))?"
+     r"(?: in (?P<city>.+?))?(?: (?:today|now|right now))?",
+     lambda m, t: weather.weather(m.group("city"), t)),
+]
+
+# Compile once at start-up (faster than re-reading the patterns every time).
+_COMPILED = [(re.compile(pattern), function) for pattern, function in ROUTES]
+
+
+def _first_group(match) -> str:
+    """Patterns with several alternatives ("A|B") capture in different groups; return whichever matched."""
+    return next(g for g in match.groups() if g)
+
+
+def handle(text: str):
+    """Return a reply for a local command, or None if nothing matches."""
+    command = clean(text)
+    if not command:
+        return None
+    title = load_config()["user_title"]
+
+    for pattern, function in _COMPILED:
+        match = pattern.fullmatch(command)
+        if not match:
+            continue
+        try:
+            reply = function(match, title)
+        except Exception:
+            # Never crash: one short sentence, details in the log.
+            log.exception("command %r failed", command)
+            return f"Sorry {title}, that didn't work."
+        if reply is not None:
+            return reply
+        # None: this route declined, so keep looking.
+    return None

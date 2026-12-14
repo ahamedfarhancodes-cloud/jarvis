@@ -11,4 +11,4 @@ projects_dir: "~/JarvisProjects"     # build mode may only write here
 research_dir: "~/Jarvis/research"    # saved research reports
 notes_file: "~/Jarvis/notes.md"      # "take a note" goes here
 
-location_override: null        # e.g. "Chennai" for weather/news; null = auto-detect
+# Your city: say "I'm in <city>" (lasts until midnight); otherwise it's looked up online.

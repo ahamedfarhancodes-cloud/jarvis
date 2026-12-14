@@ -1,5 +1,60 @@
 """
-confirm.py - safety check: risky actions need the spoken phrase 'confirm <action>'.
+confirm.py - safety check for risky actions (shutdown, restart, log out, deleting files).
 
-Placeholder: not built yet (scaffold only).
+    confirmed("shutdown")  ->  True only if the user says "confirm shutdown"
+
+Jarvis says "Say confirm shutdown to go ahead.", listens ONCE, and goes ahead
+only if the reply contains BOTH the word "confirm" AND the action word.
+Anything else (silence, "yes", "confirm" alone, "shutdown" alone) cancels.
 """
+
+import re
+
+from jarvis.logger import get_logger
+
+log = get_logger(__name__)
+
+# Words that count as each action in the reply. Whisper may write
+# "shut down" or "shutdown", "log out" or "logout", so all forms are listed.
+ACTION_WORDS = {
+    "shutdown": ["shutdown", "shut down"],
+    "restart": ["restart", "reboot"],
+    "logout": ["logout", "log out", "log off", "sign out"],
+    "delete": ["delete"],
+}
+
+# How Jarvis says each action out loud in "Say confirm ___ to go ahead."
+SPOKEN = {"shutdown": "shutdown", "restart": "restart", "logout": "log out", "delete": "delete"}
+
+
+def _speak(text: str) -> None:
+    from jarvis import speech      # imported here so tests don't need speakers
+    speech.speak(text)
+
+
+def _listen() -> str:
+    from jarvis import audio_in    # imported here so tests don't need a microphone
+    return audio_in.record_command(chime=True)
+
+
+# Tests replace these two with fakes.
+speak_fn = _speak
+listen_fn = _listen
+
+
+def is_confirmation(reply: str, action: str) -> bool:
+    """True if the reply contains "confirm" and one of the action's words."""
+    text = " " + re.sub(r"[^a-z ]", " ", reply.lower()) + " "   # pad so " word " matches at the ends
+    text = re.sub(r"\s+", " ", text)
+    has_confirm = " confirm " in text
+    has_action = any(f" {word} " in text for word in ACTION_WORDS[action])
+    return has_confirm and has_action
+
+
+def confirmed(action: str) -> bool:
+    """Ask for "confirm <action>" and listen once. Returns True only on a clear yes."""
+    speak_fn(f"Say confirm {SPOKEN[action]} to go ahead.")
+    reply = listen_fn()
+    ok = is_confirmation(reply, action)
+    log.info("confirm %s: heard %r -> %s", action, reply, "yes" if ok else "no")
+    return ok

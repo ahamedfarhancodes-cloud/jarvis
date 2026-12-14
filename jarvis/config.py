@@ -29,7 +29,6 @@ DEFAULTS = {
     "projects_dir": "~/JarvisProjects",
     "research_dir": "~/Jarvis/research",
     "notes_file": "~/Jarvis/notes.md",
-    "location_override": None,
 }
 
 # Which settings are folders (create them) and which are files (create their parent folder).

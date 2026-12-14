@@ -14,6 +14,14 @@ edge-tts            # natural online voice (en-GB-RyanNeural)
 pyttsx3             # offline fallback voice
 pygame-ce           # plays audio and lets us stop it mid-sentence (imported as "pygame")
 
+# --- Local commands (router skills) ---
+mss                       # screenshots (Windows, and Ubuntu on X11)
+plyer                     # desktop notifications for timers and reminders
+screen-brightness-control # screen brightness
+pycaw; sys_platform == "win32"   # Windows volume control (only installed on Windows)
+# Ubuntu also uses these system programs (sudo apt install ...):
+#   playerctl (music keys), gnome-screenshot (screenshots on Wayland)
+
 # --- Config, news, misc ---
 PyYAML              # reads config.yaml
 requests            # simple web requests

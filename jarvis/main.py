@@ -5,7 +5,8 @@ The main loop:
     1. wait for "hey jarvis"
     2. play a chime
     3. record a command and turn it into text
-    4. for now: say "You said ..." (the router comes in a later step)
+    4. router.handle() runs local commands (time, apps, volume, ...);
+       anything else, for now, gets "You said ..." (Claude comes later)
     5. back to 1
 
 Interrupting: if "hey jarvis" is heard while Jarvis is talking, Jarvis stops
@@ -15,10 +16,11 @@ Ctrl+C exits cleanly and closes the microphone.
 
 import re
 
-from jarvis import audio_in, speech
+from jarvis import audio_in, router, speech
 from jarvis.config import load_config
 from jarvis.logger import LOG_FILE, get_logger
 from jarvis.os_helper import os_name
+from jarvis.skills import reminders
 
 log = get_logger(__name__)
 
@@ -55,7 +57,10 @@ def handle_command(title: str) -> None:
     elif is_cancel(text):
         speech.speak("Okay.")
     else:
-        speech.speak(f"You said: {text}")
+        reply = router.handle(text)
+        if reply is None:
+            reply = f"You said: {text}"     # later: send it to Claude
+        speech.speak(reply)
 
 
 def main() -> None:
@@ -68,6 +73,7 @@ def main() -> None:
         audio_in.load_model()
         audio_in.start_microphone()
         audio_in.start_wake_word(on_wake=on_wake)
+        reminders.start(title)   # announces timers and reminders when they're due
         print(f"Jarvis is ready. Say 'hey jarvis'. (Ctrl+C to quit; log: {LOG_FILE})")
 
         while True:
@@ -88,6 +94,7 @@ def main() -> None:
     finally:
         # Runs on Ctrl+C and on any unexpected error: release the microphone.
         speech.stop_speaking()
+        reminders.stop()
         audio_in.stop_wake_word()
         audio_in.stop_microphone()
         log.info("Jarvis stopped")

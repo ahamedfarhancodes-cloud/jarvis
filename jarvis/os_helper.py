@@ -3,10 +3,25 @@ os_helper.py - the ONLY place where Jarvis checks which operating system it is o
 
 Rule from CLAUDE.md: every OS-specific call lives here, with both a Windows
 and a Linux branch. Other files import these helpers instead of checking the
-OS themselves. Later steps will add things like shutdown(), open_app(), etc.
+OS themselves.
+
+Most helpers return True if they worked and False if they couldn't (for
+example, an app isn't installed). They only raise for unexpected errors,
+which the router catches and logs.
 """
 
+import ctypes
+import os
 import platform
+import re
+import shutil
+import subprocess
+import threading
+from pathlib import Path
+
+from jarvis.logger import get_logger
+
+log = get_logger(__name__)
 
 
 def is_windows() -> bool:
@@ -33,7 +48,390 @@ def prepare_thread_for_offline_voice() -> None:
     Linux: pyttsx3 uses espeak-ng, which needs no setup, so we do nothing.
     """
     if is_windows():
-        import ctypes  # imported here because windll only exists on Windows
         ctypes.windll.ole32.CoInitialize(None)
     else:
         pass  # nothing needed for espeak-ng on Linux
+
+
+# ---------- small helpers for running other programs ----------
+
+def _start(command: list[str]) -> None:
+    """Start a program and DON'T wait for it (e.g. opening an app)."""
+    subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _run(command: list[str]) -> bool:
+    """Run a short command, wait for it, and return True if it succeeded."""
+    result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+    if result.returncode != 0:
+        log.warning("%s failed: %s", command[0], result.stderr.strip() or result.stdout.strip())
+    return result.returncode == 0
+
+
+def _windows_start(target: str) -> None:
+    """
+    Windows: open an app, file or link the same way typing it into Run (Win+R) would.
+    'start' finds programs on the PATH (like "code") and understands links like "ms-settings:".
+    """
+    # The empty "" is the window title argument that 'start' expects first.
+    subprocess.Popen(["cmd", "/c", "start", "", target],
+                     creationflags=subprocess.CREATE_NO_WINDOW)
+
+
+# ---------- opening apps ----------
+
+# How to open each app. On Linux we try each entry in order: a ".desktop" id
+# is launched with gtk-launch (the same thing clicking the app icon does);
+# anything else is a command name.
+APPS = {
+    "vscode": {
+        "linux": ["code.desktop", "code_code.desktop", "code"],
+        "windows": "code",
+    },
+    "terminal": {
+        "linux": ["org.gnome.Ptyxis.desktop", "org.gnome.Terminal.desktop",
+                  "ptyxis", "gnome-terminal", "x-terminal-emulator"],
+        "windows": "wt",            # Windows Terminal
+    },
+    "files": {
+        "linux": ["org.gnome.Nautilus.desktop", "nautilus"],
+        "windows": "explorer",
+    },
+    "browser": {
+        "linux": ["DEFAULT_BROWSER", "firefox_firefox.desktop", "firefox"],
+        "windows": "https://www.google.com",   # opens in the default browser
+    },
+    "calculator": {
+        "linux": ["org.gnome.Calculator.desktop", "gnome-calculator"],
+        "windows": "calc",
+    },
+    "settings": {
+        "linux": ["org.gnome.Settings.desktop", "gnome-control-center"],
+        "windows": "ms-settings:",
+    },
+}
+
+DESKTOP_DIRS = [
+    Path("/usr/share/applications"),
+    Path.home() / ".local/share/applications",
+    Path("/var/lib/snapd/desktop/applications"),   # apps installed as snaps
+]
+
+
+def _desktop_file_exists(desktop_id: str) -> bool:
+    return any((folder / desktop_id).exists() for folder in DESKTOP_DIRS)
+
+
+def _linux_default_browser() -> str:
+    """Ask Ubuntu which browser is the default, e.g. 'google-chrome.desktop'."""
+    result = subprocess.run(["xdg-settings", "get", "default-web-browser"],
+                            capture_output=True, text=True, timeout=5)
+    return result.stdout.strip()
+
+
+def open_app(app: str) -> bool:
+    """Open one of the apps in APPS. Returns False if it isn't installed."""
+    if is_windows():
+        # We can't easily tell in advance whether it's installed on Windows;
+        # if it isn't, Windows itself shows a "cannot find" message.
+        _windows_start(APPS[app]["windows"])
+        return True
+    else:
+        for option in APPS[app]["linux"]:
+            if option == "DEFAULT_BROWSER":
+                option = _linux_default_browser()
+                if not option:
+                    continue
+            if option.endswith(".desktop"):
+                if _desktop_file_exists(option):
+                    _start(["gtk-launch", option])
+                    return True
+            elif shutil.which(option):
+                _start([option])
+                return True
+        return False
+
+
+# ---------- volume ----------
+
+def _windows_volume():
+    """Windows: get the speakers' volume control from pycaw."""
+    from pycaw.pycaw import AudioUtilities  # Windows-only package
+    speakers = AudioUtilities.GetSpeakers()
+    # Newer pycaw versions offer .EndpointVolume directly; older ones need Activate().
+    endpoint = getattr(speakers, "EndpointVolume", None)
+    if endpoint is None:
+        from comtypes import CLSCTX_ALL
+        from pycaw.pycaw import IAudioEndpointVolume
+        interface = speakers.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
+        endpoint = ctypes.cast(interface, ctypes.POINTER(IAudioEndpointVolume))
+    return endpoint
+
+
+def change_volume(step_percent: int) -> bool:
+    """Turn the volume up (positive step) or down (negative step)."""
+    if is_windows():
+        volume = _windows_volume()
+        level = volume.GetMasterVolumeLevelScalar() + step_percent / 100  # 0.0 .. 1.0
+        volume.SetMasterVolumeLevelScalar(min(1.0, max(0.0, level)), None)
+        return True
+    else:
+        sign = "+" if step_percent >= 0 else "-"
+        return _run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{sign}{abs(step_percent)}%"])
+
+
+def set_volume(percent: int) -> bool:
+    """Set the volume to an exact percentage (0-100)."""
+    percent = min(100, max(0, percent))
+    if is_windows():
+        _windows_volume().SetMasterVolumeLevelScalar(percent / 100, None)
+        return True
+    else:
+        return _run(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{percent}%"])
+
+
+def set_mute(muted: bool) -> bool:
+    """Mute (True) or unmute (False) the speakers."""
+    if is_windows():
+        _windows_volume().SetMute(1 if muted else 0, None)
+        return True
+    else:
+        return _run(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "1" if muted else "0"])
+
+
+# ---------- brightness ----------
+
+def get_brightness() -> int:
+    """Current screen brightness in percent."""
+    import screen_brightness_control as sbc   # works the same on both systems
+    return int(sbc.get_brightness()[0])
+
+
+def set_brightness(percent: int) -> bool:
+    """Set the screen brightness (0-100)."""
+    percent = min(100, max(0, percent))
+    import screen_brightness_control as sbc
+    if is_windows():
+        sbc.set_brightness(percent)
+        return True
+    else:
+        # On Ubuntu, screen_brightness_control writes the brightness file in
+        # /sys/class/backlight, which only root (or the "video" group) may do;
+        # without permission it fails silently. Ubuntu's login service
+        # (logind) is allowed to set it for whoever is sitting at the screen,
+        # so laptop screens go through logind. Other screens use sbc.
+        backlights = list(Path("/sys/class/backlight").glob("*"))
+        if not backlights:
+            sbc.set_brightness(percent)
+            return True
+        for device in backlights:
+            maximum = int((device / "max_brightness").read_text())
+            value = round(maximum * percent / 100)
+            _run(["busctl", "call", "org.freedesktop.login1",
+                  "/org/freedesktop/login1/session/auto",
+                  "org.freedesktop.login1.Session", "SetBrightness",
+                  "ssu", "backlight", device.name, str(value)])
+        return True
+
+
+# ---------- media keys ----------
+
+# Windows "virtual key" codes for the media keys on a keyboard.
+_WINDOWS_MEDIA_KEYS = {"play": 0xB3, "pause": 0xB3, "next": 0xB0, "previous": 0xB1}
+
+
+def media(action: str) -> bool:
+    """action: "play", "pause", "next" or "previous". False if no music player is running."""
+    if is_windows():
+        key = _WINDOWS_MEDIA_KEYS[action]   # play and pause are the same key (it toggles)
+        user32 = ctypes.windll.user32
+        user32.keybd_event(key, 0, 0, 0)        # press
+        user32.keybd_event(key, 0, 2, 0)        # release (2 = KEYEVENTF_KEYUP)
+        return True
+    else:
+        # playerctl talks to any music player (Spotify, browser tabs, VLC...).
+        return _run(["playerctl", action])
+
+
+# ---------- screenshot ----------
+
+def take_screenshot(path: Path) -> bool:
+    """Save a screenshot of the whole screen to path. False if this system can't."""
+    if is_windows():
+        return _mss_screenshot(path)
+    else:
+        if os.environ.get("XDG_SESSION_TYPE") == "wayland":
+            # Wayland doesn't let ordinary programs (like mss) read the screen:
+            # they just get a black picture. gnome-screenshot is allowed to.
+            if shutil.which("gnome-screenshot"):
+                return _run(["gnome-screenshot", "-f", str(path)])
+            return False
+        return _mss_screenshot(path)   # X11 session: mss works
+
+
+def _mss_screenshot(path: Path) -> bool:
+    import mss
+    with mss.MSS() as screen:
+        # mon=-1 means "all screens in one picture"; shot() saves it as a PNG.
+        screen.shot(mon=-1, output=str(path))
+    return True
+
+
+# ---------- lock ----------
+
+def lock_screen() -> bool:
+    if is_windows():
+        return _run(["rundll32.exe", "user32.dll,LockWorkStation"])
+    else:
+        return _run(["loginctl", "lock-session"])
+
+
+# ---------- shutdown / restart / log out ----------
+#
+# Windows: "shutdown /s /t 60" schedules it and "shutdown /a" cancels it.
+#
+# Ubuntu: we can't just run "shutdown": on GNOME the session manager holds a
+# "block" inhibitor so that IT handles power actions (asking apps to save,
+# etc.), and systemd refuses with "Operation denied due to active block
+# inhibitor". So on Linux, Jarvis waits 60 s with its own timer, then asks
+# GNOME's session manager over D-Bus. On other desktops it asks systemd.
+# Inhibitors are never ignored: if an app is blocking, we say which.
+
+_power_timer = None    # the pending 60 s timer, so "cancel shutdown" can stop it
+
+GNOME = ["gdbus", "call", "--session", "--dest", "org.gnome.SessionManager"]
+GNOME_PATH = "/org/gnome/SessionManager"
+GNOME_LOGOUT_FLAG = 1          # inhibitor flag meaning "don't log out" (shutdown needs log out too)
+# RequestShutdown/RequestReboot act without showing GNOME's own "Power off?" dialog
+# (you already said "confirm" and waited 60 s). They still respect inhibitors.
+# Logout mode 1 = no dialog but respect inhibitors (mode 2 would ignore them: never used).
+GNOME_METHODS = {"shutdown": ["RequestShutdown"], "restart": ["RequestReboot"],
+                 "logout": ["Logout", "1"]}
+SYSTEMCTL = {"shutdown": "poweroff", "restart": "reboot"}
+
+
+def schedule_power(action: str, seconds: int = 60, on_fail=None) -> bool:
+    """
+    Do action ("shutdown", "restart" or "logout") after `seconds`.
+    on_fail(message) is called later, from the timer thread, if it gets blocked.
+    """
+    global _power_timer
+    cancel_power()                      # only ever one pending power action
+    if is_windows() and action != "logout":
+        flag = "/s" if action == "shutdown" else "/r"
+        return _run(["shutdown", flag, "/t", str(seconds)])
+
+    # Linux (all actions), and log out on Windows (which can't be scheduled).
+    def when_time_is_up():
+        problem = power_now(action)
+        if problem and on_fail:
+            on_fail(problem)
+
+    _power_timer = threading.Timer(seconds, when_time_is_up)
+    _power_timer.daemon = True
+    _power_timer.start()
+    return True
+
+
+def cancel_power() -> bool:
+    """Cancel a pending shutdown, restart or log out."""
+    global _power_timer
+    if _power_timer is not None:
+        _power_timer.cancel()
+        _power_timer = None
+    if is_windows():
+        _run(["shutdown", "/a"])       # fails harmlessly if nothing was scheduled
+    return True
+
+
+def power_now(action: str):
+    """
+    Shut down / restart / log out right now.
+    Returns None if the request was accepted, or a sentence saying what went wrong.
+    """
+    log.info("power action now: %s", action)
+    if is_windows():
+        # Only log out comes here on Windows; shutdown/restart are scheduled by Windows itself.
+        ok = _run(["shutdown", "/l"])
+        return None if ok else "Windows refused to log out."
+
+    if _gnome_session_running():
+        blockers = gnome_blockers()
+        if blockers:
+            return blockers[0] + "."
+        result = subprocess.run(GNOME + ["--object-path", GNOME_PATH, "--method",
+                                         f"org.gnome.SessionManager.{GNOME_METHODS[action][0]}",
+                                         *GNOME_METHODS[action][1:]],
+                                capture_output=True, text=True, timeout=10)
+        if result.returncode != 0:
+            log.warning("GNOME refused %s: %s", action, result.stderr.strip())
+            return "GNOME refused: " + result.stderr.strip().split(":")[-1].strip() + "."
+        return None
+
+    # Not GNOME: ask systemd directly. --check-inhibitors=yes makes systemctl
+    # refuse (and say who's blocking) instead of overriding anything.
+    if action == "logout":
+        command = ["loginctl", "terminate-session", os.environ.get("XDG_SESSION_ID", "")]
+    else:
+        command = ["systemctl", SYSTEMCTL[action], "--check-inhibitors=yes"]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+    if result.returncode != 0:
+        log.warning("%s refused: %s", command[0], result.stderr.strip())
+        return describe_systemd_refusal(result.stderr)
+    return None
+
+
+def _gnome_call(path: str, method: str) -> str:
+    """Call a no-argument GNOME session method and return gdbus's printed answer."""
+    result = subprocess.run(GNOME + ["--object-path", path, "--method", method],
+                            capture_output=True, text=True, timeout=5)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def _gnome_session_running() -> bool:
+    if not shutil.which("gdbus"):
+        return False
+    return _gnome_call(GNOME_PATH, "org.gnome.SessionManager.IsSessionRunning") == "(true,)"
+
+
+def gnome_blockers() -> list[str]:
+    """
+    Apps telling GNOME "don't log out / shut down now", as sentences like
+    "Text Editor is blocking it: there are unsaved changes".
+    gdbus prints answers like  ('org.gnome.TextEditor',)  or  (uint32 1,)  so we pick them apart.
+    """
+    answer = _gnome_call(GNOME_PATH, "org.gnome.SessionManager.GetInhibitors")
+    sentences = []
+    for path in re.findall(r"'(/org/gnome/SessionManager/Inhibitor\d+)'", answer):
+        # The answer looks like "(uint32 1,)": take the number AFTER "uint32 "
+        # (a plain "first number" would wrongly grab the 32 in "uint32").
+        flags = re.search(r"uint32 (\d+)", _gnome_call(path, "org.gnome.SessionManager.Inhibitor.GetFlags"))
+        if not flags or not int(flags.group(1)) & GNOME_LOGOUT_FLAG:
+            continue        # e.g. only blocks suspend: doesn't matter for shutdown
+        app = _first_string(_gnome_call(path, "org.gnome.SessionManager.Inhibitor.GetAppId"))
+        reason = _first_string(_gnome_call(path, "org.gnome.SessionManager.Inhibitor.GetReason"))
+        sentences.append(f"{friendly_app_name(app)} is blocking it: {reason or 'no reason given'}")
+    return sentences
+
+
+def _first_string(gdbus_answer: str) -> str:
+    match = re.search(r"'(.*)'", gdbus_answer)
+    return match.group(1) if match else ""
+
+
+def friendly_app_name(app_id: str) -> str:
+    """'/usr/bin/claude-desktop' -> 'claude-desktop'; 'org.gnome.TextEditor' -> 'TextEditor'."""
+    if not app_id:
+        return "An app"
+    name = app_id.rsplit("/", 1)[-1].removesuffix(".desktop")
+    return name.rsplit(".", 1)[-1] if name.count(".") >= 2 else name
+
+
+def describe_systemd_refusal(stderr: str) -> str:
+    """Turn systemctl's refusal into a short sentence naming the blocker."""
+    # e.g.: Operation inhibited by "gnome-session" (PID 3234 "gnome-session-s", user farhan),
+    #       reason is "user session inhibited".
+    match = re.search(r'inhibited by "([^"]+)".*?reason is "([^"]+)"', stderr, re.S)
+    if match:
+        return f"{match.group(1)} is blocking it: {match.group(2)}."
+    return "The system refused: " + (stderr.strip().splitlines() or ["no reason given"])[-1]
