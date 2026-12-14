@@ -1,0 +1,17 @@
+# Your personal Jarvis settings.
+# Copy this file to config.local.yaml (same folder) and change what you like:
+#     cp config.local.example.yaml config.local.yaml        (Ubuntu)
+#     copy config.local.example.yaml config.local.yaml      (Windows)
+# config.local.yaml is read AFTER config.yaml, so anything you set here wins.
+# It is in .gitignore, so your name and preferences stay off GitHub.
+# Only list the settings you want to change; the rest come from config.yaml.
+
+user_title: "sir"            # how Jarvis addresses you ("sir", "boss", your name...)
+
+# Names and words Whisper should expect, so it spells them right.
+whisper_prompt: "Your Name, Jarvis, your college, your city, VS Code, YouTube, Claude, to-do list."
+
+# Ubuntu: set to false to build without Claude Code's sandbox (no question asked).
+# build_sandbox: false
+
+# shortcuts: (coming later)

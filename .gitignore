@@ -3,3 +3,6 @@ __pycache__/
 *.pyc
 .pytest_cache/
 *.log
+
+# Personal settings (see config.local.example.yaml)
+config.local.yaml
