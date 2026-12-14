@@ -1,12 +1,22 @@
 """
-audio_in.py - listens to the microphone and turns speech into text.
+audio_in.py - the microphone, the wake word, and speech to text.
 
-    load_model()                 load faster-whisper ONCE at start-up (takes a few seconds)
-    record_audio(debug=False)    record until you stop talking -> numpy array
-    transcribe(audio)            numpy array -> text
-    record_command(debug=False)  record_audio() + transcribe() in one call
+    start_microphone()        open the ONE mic stream used by the whole program
+    stop_microphone()         close it (on exit)
+    start_wake_word(on_wake)  listen for "hey jarvis" in a background thread
+    stop_wake_word()
+    wake_event                a threading.Event that is set when "hey jarvis" is heard
+    load_model()              load faster-whisper ONCE at start-up (takes a few seconds)
+    record_audio()            record until you stop talking -> numpy array
+    transcribe(audio)         numpy array -> text
+    record_command()          record_audio() + transcribe() in one call
 
-The wake word ("hey jarvis") will be added here in a later step.
+How the single microphone is shared:
+  sounddevice calls _on_audio() every 80 ms with a new frame of audio.
+  _on_audio() puts a copy of that frame into the queue of every current
+  "listener". The wake-word thread is always a listener; record_audio()
+  becomes one only while it records. Each has its OWN queue, so neither can
+  steal audio from the other, and there is only ever one stream open.
 
 How recording decides when you've started and finished talking:
   1. Wait until Jarvis has stopped speaking, so its own voice isn't heard.
@@ -32,11 +42,18 @@ ignoring those frequencies makes your voice stand out much more clearly.
 """
 
 import os
+import queue
+import threading
 import time
+import warnings
+from contextlib import contextmanager
+from pathlib import Path
 
 import numpy as np
+import requests
 import sounddevice as sd
 from faster_whisper import WhisperModel
+from openwakeword.model import Model as WakeWordModel
 
 from jarvis import speech
 from jarvis.config import load_config
@@ -48,7 +65,11 @@ SAMPLE_RATE = 16_000        # 16,000 samples per second: what Whisper expects
 BLOCK_SECONDS = 0.1         # we read the mic in 0.1 s chunks
 BLOCK_SIZE = int(SAMPLE_RATE * BLOCK_SECONDS)   # = 1600 samples per chunk
 
+MIC_FRAME = 1280            # samples per mic frame (80 ms): the size openwakeword wants
+
 AFTER_SPEAKING_PAUSE = 0.5  # mic audio thrown away after Jarvis talks (echo + mic start-up burst)
+CHIME_IGNORE_SECONDS = 0.8  # after the chime starts, don't use this much audio to detect
+                            # speech: we measured the chime reaching the mic until ~0.6 s
 NOISE_SECONDS = 0.5         # listen at least this long before judging anything
 NOISE_PERCENTILE = 10       # noise floor = the quietest 10% of chunks heard so far
 START_TIMEOUT = 8.0         # give up if speech hasn't started within this long
@@ -137,10 +158,85 @@ def _wait_until_jarvis_is_quiet() -> None:
         time.sleep(0.05)
 
 
-def _read_block(stream) -> np.ndarray:
-    """Read one 0.1 s chunk from the mic as a 1-D array."""
-    block, _overflowed = stream.read(BLOCK_SIZE)
-    return block[:, 0]  # shape (1600, 1) -> (1600,)
+# ---------- the one shared microphone ----------
+
+_stream = None                   # the sounddevice stream, or None when closed
+_listener_queues = []            # one queue per current listener
+_listeners_lock = threading.Lock()   # _on_audio runs in another thread: guard the list
+
+
+def _on_audio(indata, frames, time_info, status) -> None:
+    """
+    Called by sounddevice in its own thread every 80 ms with new mic audio.
+    Must be quick: it only copies the frame into each listener's queue.
+    """
+    if status:
+        log.debug("mic status: %s", status)   # e.g. "input overflow" if we fell behind
+    frame = indata[:, 0].copy()   # shape (1280, 1) -> (1280,). copy(): indata gets reused
+    with _listeners_lock:
+        for q in _listener_queues:
+            q.put(frame)
+
+
+def start_microphone() -> None:
+    """Open the mic stream. Safe to call more than once: it only opens one."""
+    global _stream
+    if _stream is not None:
+        return
+    # channels=1 (mono), float32 samples between -1.0 and 1.0.
+    _stream = sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
+                             blocksize=MIC_FRAME, callback=_on_audio)
+    _stream.start()
+    log.info("microphone opened")
+
+
+def stop_microphone() -> None:
+    """Close the mic stream (on exit)."""
+    global _stream
+    if _stream is None:
+        return
+    _stream.stop()
+    _stream.close()
+    _stream = None
+    log.info("microphone closed")
+
+
+class Listener:
+    """
+    One reader's copy of the mic audio.
+    The mic delivers 1280-sample frames; read(n) glues frames together and
+    hands back exactly n samples, keeping any leftover for the next read.
+    """
+
+    def __init__(self):
+        self.queue = queue.Queue()
+        self._leftover = np.zeros(0, dtype=np.float32)
+
+    def read(self, n: int, timeout: float = 2.0) -> np.ndarray:
+        """Return the next n samples. Raises queue.Empty if no audio arrives within timeout."""
+        while len(self._leftover) < n:
+            frame = self.queue.get(timeout=timeout)
+            self._leftover = np.concatenate([self._leftover, frame])
+        out = self._leftover[:n]
+        self._leftover = self._leftover[n:]
+        return out
+
+
+@contextmanager
+def listen():
+    """
+    Use as:  with listen() as mic:  samples = mic.read(1600)
+    Opens the mic if needed, and always unsubscribes at the end, even after an error.
+    """
+    start_microphone()
+    listener = Listener()
+    with _listeners_lock:
+        _listener_queues.append(listener.queue)
+    try:
+        yield listener
+    finally:
+        with _listeners_lock:
+            _listener_queues.remove(listener.queue)
 
 
 def _noise_floor(levels: list[float]) -> float:
@@ -180,11 +276,13 @@ def _quiet_seconds_at_end(levels: list[float], threshold: float) -> float:
     return count * BLOCK_SECONDS
 
 
-def record_audio(debug: bool = False) -> np.ndarray:
+def record_audio(debug: bool = False, chime: bool = False) -> np.ndarray:
     """
-    Record one spoken command from the default microphone.
+    Record one spoken command from the shared microphone.
     Returns a 1-D float32 numpy array at 16 kHz, or an empty array if
     nobody started talking within START_TIMEOUT seconds.
+    chime=True: play the "I'm listening" chime first (main.py does this after
+    the wake word).
     With debug=True, prints the level, noise floor and thresholds every 0.1 s.
     """
     _wait_until_jarvis_is_quiet()
@@ -192,19 +290,26 @@ def record_audio(debug: bool = False) -> np.ndarray:
     chunks = []    # the audio itself
     levels = []    # how loud each chunk was (speech band only)
 
-    # channels=1 (mono), float32 samples between -1.0 and 1.0.
-    with sd.InputStream(samplerate=SAMPLE_RATE, channels=1, dtype="float32",
-                        blocksize=BLOCK_SIZE) as stream:
-        # Throw away the first AFTER_SPEAKING_PAUSE seconds. We do the pause HERE,
-        # with the mic already open, rather than sleeping before opening it:
-        # that way the mic's start-up burst happens during the pause and is
-        # thrown away too, instead of being mistaken for you talking.
-        # (Always at least one chunk, since the very first is often a click.)
-        for _ in range(max(1, round(AFTER_SPEAKING_PAUSE / BLOCK_SECONDS))):
-            _read_block(stream)
+    with listen() as mic:
+        if chime:
+            # Start listening BEFORE the chime, then ignore the chime (and its
+            # echo) when deciding whether you've started talking. That audio
+            # is still KEPT for Whisper, so if you answer quickly, your first
+            # word isn't lost. Whisper ignores a plain musical tone.
+            speech.play_chime()
+            for _ in range(round(CHIME_IGNORE_SECONDS / BLOCK_SECONDS)):
+                chunks.append(mic.read(BLOCK_SIZE))
+        else:
+            # After Jarvis *talks*, throw the first AFTER_SPEAKING_PAUSE away
+            # completely: an echo of Jarvis's own words could get transcribed.
+            # We do this pause with the mic open: if the mic has only just
+            # opened, its start-up burst happens now and is thrown away too.
+            # (Always at least one chunk, since the very first is often a click.)
+            for _ in range(max(1, round(AFTER_SPEAKING_PAUSE / BLOCK_SECONDS))):
+                mic.read(BLOCK_SIZE)
 
         while True:
-            block = _read_block(stream)
+            block = mic.read(BLOCK_SIZE)
             chunks.append(block)
             levels.append(speech_level(block))
             elapsed = len(levels) * BLOCK_SECONDS
@@ -268,10 +373,10 @@ def transcribe(audio: np.ndarray) -> str:
     return text.strip()
 
 
-def record_command(debug: bool = False) -> str:
+def record_command(debug: bool = False, chime: bool = False) -> str:
     """Record one command and return it as text. Returns "" on silence or error."""
     try:
-        audio = record_audio(debug=debug)
+        audio = record_audio(debug=debug, chime=chime)
         start = time.perf_counter()
         text = transcribe(audio)
         log.info("heard %r (%.2f s to transcribe)", text, time.perf_counter() - start)
@@ -280,3 +385,95 @@ def record_command(debug: bool = False) -> str:
         # Never crash. The caller sees "" and can say "Sorry sir, I didn't catch that."
         log.exception("record_command failed")
         return ""
+
+
+# ---------- wake word: "hey jarvis" ----------
+
+WAKE_COOLDOWN = 2.0   # after a trigger, ignore further triggers for this long
+# openwakeword 0.4.0 doesn't ship the hey_jarvis model, so we download it once
+# from the openWakeWord project's GitHub release.
+WAKE_MODEL_URL = ("https://github.com/dscripka/openWakeWord/releases/download/"
+                  "v0.5.1/hey_jarvis_v0.1.onnx")
+WAKE_MODEL_PATH = Path.home() / "Jarvis" / "models" / "hey_jarvis_v0.1.onnx"
+
+wake_event = threading.Event()   # set when "hey jarvis" is heard; main.py clears it
+_wake_stop = threading.Event()   # set by stop_wake_word() to end the thread
+_wake_thread = None
+
+
+def _ensure_wake_model() -> Path:
+    """Download the hey_jarvis model the first time; afterwards just return its path."""
+    if WAKE_MODEL_PATH.exists():
+        return WAKE_MODEL_PATH
+    log.info("downloading wake word model to %s", WAKE_MODEL_PATH)
+    WAKE_MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
+    response = requests.get(WAKE_MODEL_URL, timeout=60)
+    response.raise_for_status()   # turn "404 not found" etc. into an exception
+    # Write to a temporary name first, then rename: if the download is cut off,
+    # we never leave a half-written file that looks like a real model.
+    partial = WAKE_MODEL_PATH.with_suffix(".part")
+    partial.write_bytes(response.content)
+    partial.replace(WAKE_MODEL_PATH)
+    return WAKE_MODEL_PATH
+
+
+def start_wake_word(on_wake=None) -> None:
+    """
+    Start listening for "hey jarvis" in a background thread.
+    on_wake: optional function to call (in that thread) each time it's heard,
+    right after wake_event is set. main.py uses it to stop Jarvis mid-sentence.
+    """
+    global _wake_thread
+    if _wake_thread is not None:
+        return
+    path = _ensure_wake_model()
+    # openwakeword 0.4.0 always runs ONNX models (via onnxruntime).
+    # It asks onnxruntime for a graphics card first and warns when there isn't one; hide that.
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message=".*CUDAExecutionProvider.*")
+        model = WakeWordModel(wakeword_model_paths=[str(path)])
+    threshold = load_config()["wake_threshold"]
+
+    _wake_stop.clear()
+    _wake_thread = threading.Thread(target=_wake_loop, args=(model, threshold, on_wake),
+                                    daemon=True, name="wake-word")
+    _wake_thread.start()
+    log.info("wake word listening (threshold %.2f)", threshold)
+
+
+def stop_wake_word() -> None:
+    """Stop the wake word thread and wait for it to finish."""
+    global _wake_thread
+    if _wake_thread is None:
+        return
+    _wake_stop.set()
+    _wake_thread.join(timeout=2)
+    _wake_thread = None
+
+
+def _wake_loop(model, threshold: float, on_wake) -> None:
+    """The wake word thread: score every 80 ms frame, fire when it's 'hey jarvis'."""
+    last_trigger = -WAKE_COOLDOWN   # so the very first trigger isn't ignored
+    with listen() as mic:
+        while not _wake_stop.is_set():
+            try:
+                # Short timeout so we notice _wake_stop quickly even if audio stops.
+                frame = mic.read(MIC_FRAME, timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                # openwakeword wants 16-bit whole numbers, not -1..1 decimals.
+                pcm = np.clip(frame * 32767, -32768, 32767).astype(np.int16)
+                scores = model.predict(pcm)        # e.g. {"hey_jarvis_v0.1": 0.93}
+                score = max(scores.values())
+                now = time.monotonic()
+                if score >= threshold and now - last_trigger >= WAKE_COOLDOWN:
+                    last_trigger = now
+                    log.info("wake word heard (score %.2f)", score)
+                    wake_event.set()
+                    if on_wake is not None:
+                        on_wake()
+            except Exception:
+                # Never let the wake word thread die: log, pause briefly, carry on.
+                log.exception("wake word frame failed")
+                time.sleep(0.1)

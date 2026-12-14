@@ -4,6 +4,7 @@ speech.py - makes Jarvis talk.
     speak(text)       say something; blocks until finished (or stopped)
     stop_speaking()   cut Jarvis off at once; safe to call from any thread
     is_speaking()     True while audio is playing
+    play_chime()      a short two-note "I'm listening" sound, made with numpy
 
 How it works (two threads working together):
 
@@ -28,6 +29,7 @@ import time
 from pathlib import Path
 
 import edge_tts
+import numpy as np
 import pygame
 import pyttsx3
 
@@ -53,11 +55,17 @@ _DONE = None
 
 # ---------- small helpers ----------
 
+MIXER_RATE = 44_100   # samples per second for playback (CD quality)
+
+
 def _init_mixer() -> None:
     """Start pygame's audio mixer the first time we need it."""
     global _mixer_ready
     if not _mixer_ready:
-        pygame.mixer.init()
+        # Fix the format (44.1 kHz, 16-bit, stereo) so play_chime() knows
+        # exactly what kind of numbers to build. mp3/wav files are converted
+        # to this automatically.
+        pygame.mixer.init(frequency=MIXER_RATE, size=-16, channels=2)
         _mixer_ready = True
 
 
@@ -201,3 +209,41 @@ def stop_speaking() -> None:
 def is_speaking() -> bool:
     """True while Jarvis is in the middle of speak()."""
     return _speak_lock.locked()
+
+
+# ---------- the "I'm listening" chime ----------
+
+_chime = None   # the pygame Sound, built the first time it's needed
+
+
+def _make_chime():
+    """
+    Build a two-note chime (880 Hz then 1320 Hz, a rising "ding-ding") from
+    sine waves. No sound file needed.
+    """
+    notes = [(880, 0.09), (1320, 0.12)]   # (frequency in Hz, length in seconds)
+    pieces = []
+    for hz, seconds in notes:
+        t = np.arange(int(MIXER_RATE * seconds)) / MIXER_RATE   # time of each sample
+        wave = np.sin(2 * np.pi * hz * t)
+        # Fade in and out over 10 ms. A sound that starts or stops suddenly
+        # makes an audible "click".
+        fade = np.minimum(1.0, np.minimum(t, seconds - t) / 0.01)
+        pieces.append(wave * fade)
+    wave = np.concatenate(pieces) * 0.3                 # 30% volume: a chime, not an alarm
+    samples = (wave * 32767).astype(np.int16)           # -1..1 -> 16-bit numbers
+    stereo = np.column_stack([samples, samples])        # same sound in both speakers
+    return pygame.sndarray.make_sound(np.ascontiguousarray(stereo))
+
+
+def play_chime() -> None:
+    """Play the chime and wait for it to finish (about 0.2 s). Never raises."""
+    global _chime
+    try:
+        _init_mixer()
+        if _chime is None:
+            _chime = _make_chime()
+        _chime.play()
+        time.sleep(_chime.get_length())
+    except Exception:
+        log.exception("could not play chime")

@@ -56,4 +56,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    finally:
+        audio_in.stop_microphone()   # record_audio() opened the shared mic; close it

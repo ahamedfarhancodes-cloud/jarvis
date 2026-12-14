@@ -1,5 +1,6 @@
 # --- Wake word ---
-openwakeword        # "hey jarvis" detection
+openwakeword==0.4.0 # "hey jarvis" detection. Pinned: 0.6.0 needs tflite-runtime (no Python 3.14
+                    # build on Linux) and changes the Model() arguments, so Windows would differ.
 onnxruntime         # runs openwakeword's .onnx models
 
 # --- Microphone + speech to text ---
