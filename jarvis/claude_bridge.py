@@ -68,13 +68,31 @@ Rules:
 - If the answer could have changed recently (news, prices, scores, weather, releases,
   who holds a job), search the web before answering.
 - If this sounds like a follow-up, use the earlier conversation to understand it.
-- This is Jarvis's voice question-and-answer mode. Here you can't open, create or change
-  any files, folders or projects. If the user asks you to make or change files, code or a
-  project, reply with exactly this one sentence and nothing else:
-  Say "in the project", then what to change, and I'll do it in build mode, {title}.
+- This is Jarvis's voice question-and-answer mode: here you can't open, create or change
+  files, folders or projects.
+{project_rule}
+- Jarvis CAN control this laptop with its own voice commands. Never say that you or Jarvis
+  can't control the computer. If the user wants one of these things, reply with only one
+  sentence naming the command to say, like: Try saying 'volume up', {title}.
+  The commands are: 'volume up', 'volume down', 'set volume to 50', 'mute', 'unmute',
+  'brightness up', 'brightness down', 'set brightness to 70', 'play music', 'pause',
+  'next song', 'open VS Code', 'open the terminal', 'open github.com', 'take a screenshot',
+  'lock the screen', 'set a timer for 10 minutes', 'remind me at 5 pm to ...',
+  'take a note ...', 'what's the weather'.
 - Never talk about permissions, tools, settings or modes, even if something is refused.
 
 The user said: {question}"""
+
+# Said back by Claude when a question is really a change to the active project.
+ROUTE_TOKEN = "ROUTE_TO_BUILD"
+
+PROJECT_RULE_ACTIVE = """- The user has an active project called "{project}" that Jarvis changes in build mode.
+  If the request asks to add, change, fix, remove or rename anything in that project
+  (or in "the website", "the app", "it" and so on), reply with only: ROUTE_TO_BUILD"""
+
+PROJECT_RULE_NONE = """- If the user asks you to make or change files, code or a project, reply with exactly
+  this one sentence and nothing else:
+  Say "build", then what you want, and I'll make it in build mode, {title}."""
 
 RESEARCH_PROMPT = """Research this topic thoroughly: {topic}
 
@@ -216,8 +234,17 @@ def _ask_once(question: str, title: str, session_id, on_slow) -> dict:
     args = list(ASK_ARGS)
     if session_id:
         args += ["--resume", session_id]
-    prompt = ASK_PROMPT.format(title=title, question=question)
+    prompt = ASK_PROMPT.format(title=title, question=question,
+                               project_rule=_project_rule(title))
     return run_claude(args, prompt, _ask_cwd(), ASK_TIMEOUT, on_slow)
+
+
+def _project_rule(title: str) -> str:
+    """The part of the ask prompt that depends on whether there's an active project."""
+    folder = active_project()
+    if folder is None:
+        return PROJECT_RULE_NONE.format(title=title)
+    return PROJECT_RULE_ACTIVE.format(project=_spoken_name(folder))
 
 
 def ask(question: str, on_slow=None) -> str:
@@ -249,7 +276,16 @@ def ask(question: str, on_slow=None) -> str:
         return f"Sorry {title}, that didn't work."
 
     _remember_session(data.get("session_id"))
-    answer = clean_for_speech(str(data.get("result") or ""))
+    raw = str(data.get("result") or "")
+    answer = clean_for_speech(raw)
+    # Look for the token in the RAW text: clean_for_speech removes "_" (markdown).
+    if ROUTE_TOKEN in raw:
+        # Claude decided this is a change to the active project: send the
+        # user's own words to build mode, as if they'd said "in the project ...".
+        if active_project() is not None:
+            log.info("ask() routed to build mode: %r", question)
+            return build_follow_up(question, title)
+        return f"Say build, then what you want, {title}."
     if not answer:
         return f"Sorry {title}, I didn't get an answer."
     return answer
@@ -282,15 +318,20 @@ def report_path(topic: str, folder: Path, today=None) -> Path:
     return path
 
 
-def spoken_summary(result: str) -> str:
-    """Find the last 'SPOKEN SUMMARY: ...' line in Claude's final message."""
+def _summary_line(result: str) -> str:
+    """The text after the last 'SPOKEN SUMMARY:' in Claude's final message (not cleaned)."""
     summary = ""
     for line in result.splitlines():
         # Claude sometimes makes it bold ("**SPOKEN SUMMARY:**"), so strip symbols first.
         plain = line.strip().lstrip("*_# ")
         if plain.upper().startswith(SUMMARY_MARKER):
-            summary = plain[len(SUMMARY_MARKER):]
-    return clean_for_speech(summary)
+            summary = plain[len(SUMMARY_MARKER):].strip(" *_")
+    return summary
+
+
+def spoken_summary(result: str) -> str:
+    """Find the last 'SPOKEN SUMMARY: ...' line in Claude's final message."""
+    return clean_for_speech(_summary_line(result))
 
 
 def research(topic: str, title: str) -> str:
@@ -425,9 +466,18 @@ BUILD_TIMEOUT = 30 * 60    # stop a build after 30 minutes
 # python3/pip3 as well as python/pip: Ubuntu has only python3 and pip3.
 BUILD_TOOLS = ["Bash(npm *)", "Bash(npx *)", "Bash(pip *)", "Bash(pip3 *)",
                "Bash(python *)", "Bash(python3 *)", "Bash(node *)", "Bash(git *)"]
-BUILD_SYSTEM_PROMPT = ("You are driven by voice. Work only inside the current folder. "
-                       "Never delete or change anything outside it. "
-                       "End with a 2-sentence summary of what you built and how to run it.")
+BUILD_SYSTEM_PROMPT = (
+    "You are driven by voice. Work only inside the current folder. "
+    "Never delete or change anything outside it. "
+    "Your final message must end with one line that starts with \"SPOKEN SUMMARY:\" and then "
+    "ONE short plain sentence telling the user how to see or use the result, for example "
+    "\"Open index.html to see it.\" It is read aloud, so: no URLs, no shell commands, "
+    "no keyboard shortcuts, no questions, and no offers like \"if you meant something else\".")
+
+# Sentences that sound bad read aloud or invite a conversation; never spoken.
+UNSPEAKABLE = re.compile(
+    r"://|localhost|`|ctrl\+|\b(?:python3?|npm|npx|node|pip3?|cd|xdg-open) [-\w.]"
+    r"|\bif you (?:meant|want|wanted|prefer|'d)|\btell me\b|\blet me know\b", re.I)
 BUILD_ARGS = ["--permission-mode", "acceptEdits", "--allowedTools", *BUILD_TOOLS,
               "--append-system-prompt", BUILD_SYSTEM_PROMPT]
 
@@ -574,12 +624,14 @@ def _choose_build_mode(title: str):
     Decide how this one build runs: "sandbox", "unsandboxed" or "plain"
     (see _build_settings). Returns None if the user didn't confirm.
     """
-    status = os_helper.claude_sandbox()
-    if status == "none":
+    if not os_helper.claude_sandbox_exists():
         return "plain"                     # Windows: no sandbox exists
     if not load_config()["build_sandbox"]:
-        log.warning("build_sandbox is off in config.yaml: building without the sandbox")
+        # Turned off on purpose: don't run the sandbox check, and only note
+        # it in the log file (not a warning in the terminal on every build).
+        log.info("build_sandbox is off in config.yaml: building without the sandbox")
         return "unsandboxed"
+    status = os_helper.claude_sandbox()
     if status == "ready":
         return "sandbox"
 
@@ -687,7 +739,9 @@ def _do_build(folder: Path, instruction: str, title: str, continue_chat: bool, m
         raise
 
     log.info("build finished in %s: %s", folder, data.get("result"))
-    message = f"{title.capitalize()}, the {name} build is done. {build_summary(str(data.get('result') or ''))}"
+    # Two sentences at most: "The todo list website is done, sir. Open index.html to see it."
+    summary = build_summary(str(data.get("result") or "")) or "Say open the project to see it."
+    message = f"The {name} is done, {title}. {summary}"
     blocked = denied_commands(data)
     if blocked:
         log.warning("build in %s was refused these: %s", folder, blocked)
@@ -700,12 +754,24 @@ def _spoken_name(folder: Path) -> str:
 
 
 def build_summary(result: str) -> str:
-    """Claude ends with a 2-sentence summary: the last paragraph of its final message."""
-    paragraphs = [p for p in result.split("\n\n") if p.strip()]
-    if not paragraphs:
-        return ""
-    sentences = re.split(r"(?<=[.!?])\s+", clean_for_speech(paragraphs[-1]))
-    return " ".join(sentences[-2:])
+    """
+    The one sentence to speak after a build: Claude's "SPOKEN SUMMARY:" line
+    (or, if it forgot, its last paragraph), without links, commands or offers.
+    Returns "" if nothing suitable is left.
+    """
+    text = _summary_line(result)
+    if not text:
+        paragraphs = [p for p in result.split("\n\n") if p.strip()]
+        text = paragraphs[-1] if paragraphs else ""
+    # Check the RAW sentences: clean_for_speech removes the backticks and links
+    # that tell us a sentence was a command or a URL.
+    for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+        if UNSPEAKABLE.search(sentence):
+            continue
+        sentence = clean_for_speech(sentence)
+        if re.search(r"[a-z]", sentence, re.I):
+            return sentence
+    return ""
 
 
 def denied_commands(data: dict) -> list[str]:
@@ -798,11 +864,36 @@ def rename_project(new_name: str, title: str) -> str:
         return f"There's already a project called {_spoken_name(target)}, {title}."
     folder.rename(target)
     _set_active_project(target)
+    # Remember it for "undo rename": Whisper may have misheard the new name.
+    _last_rename.update(old=folder.name, new=target.name, time=time.monotonic())
+    # (Claude Code keeps its chats per folder, so the next follow-up starts a
+    # new chat. Claude can still read every file, so nothing is lost.)
     log.info("renamed project %s -> %s", folder, target)
-    # Claude Code keeps its chats per folder, so the next follow-up starts a
-    # new chat. Claude can still read every file, so nothing is lost.
-    return (f"Renamed to {_spoken_name(target)}, {title}. "
-            "Claude will start a fresh chat for it, but all the files are there.")
+    return (f"Renaming the project to {_spoken_name(target)}, {title}. "
+            "If I misheard, say undo rename.")
+
+
+UNDO_RENAME_SECONDS = 2 * 60
+_last_rename = {"old": None, "new": None, "time": 0.0}
+
+
+def undo_rename(title: str) -> str:
+    """Answer "undo rename": put the last rename back, if it was in the last 2 minutes."""
+    old, new = _last_rename["old"], _last_rename["new"]
+    too_late = time.monotonic() - _last_rename["time"] > UNDO_RENAME_SECONDS
+    if old is None or too_late:
+        return f"There's no rename to undo, {title}."
+    if _is_building():
+        return f"I can't rename it while it's building, {title}. Wait for the build or cancel it."
+    current = _projects_dir() / new
+    previous = _projects_dir() / old
+    if not current.is_dir() or previous.exists():
+        return f"Sorry {title}, I can't undo that rename any more."
+    current.rename(previous)
+    _set_active_project(previous)
+    _last_rename.update(old=None, new=None, time=0.0)    # one undo only
+    log.info("undid rename %s -> %s", current, previous)
+    return f"Undone. It's called {_spoken_name(previous)} again, {title}."
 
 
 def delete_project(title: str) -> str:

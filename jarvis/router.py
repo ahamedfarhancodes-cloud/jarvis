@@ -72,6 +72,14 @@ PROJECT_WORDS = (r"(?:project|app|application|website|web ?site|web ?app|web ?pa
                  r"|game|tool|program|bot|api|server|extension|cli|dashboard|page)")
 PERCENT = r"(\d{1,3})(?: ?%| percent)?"
 DEVICE_WORDS = r"(?:louder|quieter|softer|brighter|dimmer|volume|brightness|mute|unmute)"
+# "make it ", "make the screen a bit ", or nothing; then the comparison word.
+MAKE_IT = r"(?:make (?:it|the screen|the sound|the volume) )?(?:a (?:bit|little) |much )?"
+VOLUME_UP = (r"(?:turn )?(?:the )?(?:volume|sound) up|turn up (?:the )?(?:volume|sound)"
+             r"|(?:increase|raise) (?:the )?(?:volume|sound)|turn it up"
+             rf"|{MAKE_IT}louder")
+VOLUME_DOWN = (r"(?:turn )?(?:the )?(?:volume|sound) down|turn down (?:the )?(?:volume|sound)"
+               r"|(?:decrease|lower|reduce) (?:the )?(?:volume|sound)|turn it down"
+               rf"|{MAKE_IT}(?:quieter|softer)")
 
 ROUTES = [
     # --- time and date ---
@@ -129,6 +137,8 @@ ROUTES = [
     (r"rename (?:the |my |this )?project (?:to|as) (.+)|call (?:the |my |this )?project (.+)"
      r"|rename it (?:to|as) (.+)",
      lambda m, t: claude_bridge.rename_project(_first_group(m), t)),
+    (r"undo (?:the |that |my |last )?(?:project )?rename|rename it back|undo (?:the )?name change",
+     lambda m, t: claude_bridge.undo_rename(t)),
     (r"delete (?:the |my |this )?(?:current |active )?project",
      lambda m, t: claude_bridge.delete_project(t)),
 
@@ -145,11 +155,13 @@ ROUTES = [
      lambda m, t: web.open_app(m.group(1), t)),
 
     # --- volume ---
-    (r"(?:turn |increase |raise )?(?:the )?volume up|(?:increase|raise) (?:the )?volume|louder",
+    # "volume up", "turn the volume up", "turn up the volume", "increase the sound",
+    # "turn it up", "louder", "make it (a bit) louder". "Turn it up/down" means volume.
+    (VOLUME_UP,
      lambda m, t: system.volume_up(t)),
-    (r"(?:turn |decrease |lower )?(?:the )?volume down|(?:decrease|lower|reduce) (?:the )?volume|quieter",
+    (VOLUME_DOWN,
      lambda m, t: system.volume_down(t)),
-    (rf"(?:set |change |turn )?(?:the )?volume (?:to |at )?{PERCENT}",
+    (rf"(?:set |change |turn (?:up |down )?)?(?:the )?volume (?:to |at )?{PERCENT}",
      lambda m, t: system.volume_set(m.group(1), t)),
     (r"unmute(?: the)?(?: volume| sound| audio)?",
      lambda m, t: system.unmute(t)),
@@ -157,9 +169,13 @@ ROUTES = [
      lambda m, t: system.mute(t)),
 
     # --- brightness ---
-    (r"(?:turn |increase |raise )?(?:the )?brightness up|(?:increase|raise) (?:the )?brightness|brighter",
+    # "brightness up", "turn up the brightness", "make it brighter", "make the screen dimmer".
+    (r"(?:turn |increase |raise )?(?:the )?brightness up|(?:increase|raise|turn up) (?:the )?brightness"
+     rf"|{MAKE_IT}brighter",
      lambda m, t: system.brightness_up(t)),
-    (r"(?:turn |decrease |lower )?(?:the )?brightness down|(?:decrease|lower|reduce|dim) (?:the )?(?:brightness|screen)|dimmer",
+    (r"(?:turn |decrease |lower )?(?:the )?brightness down"
+     r"|(?:decrease|lower|reduce|dim|turn down) (?:the )?(?:brightness|screen)"
+     rf"|{MAKE_IT}dimmer",
      lambda m, t: system.brightness_down(t)),
     (rf"(?:set |change |turn )?(?:the )?brightness (?:to |at )?{PERCENT}",
      lambda m, t: system.brightness_set(m.group(1), t)),

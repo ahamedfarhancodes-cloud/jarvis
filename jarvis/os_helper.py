@@ -202,6 +202,14 @@ def delete_folder(folder: Path) -> None:
 
 # ---------- running and stopping long jobs (Claude builds) ----------
 
+def claude_sandbox_exists() -> bool:
+    """Does Claude Code have a sandbox on this system at all? (Quick: runs nothing.)"""
+    if is_windows():
+        return False   # native Windows has none
+    else:
+        return True    # Linux has one (whether it can START is claude_sandbox())
+
+
 def claude_sandbox() -> str:
     """
     Can Claude Code's Bash sandbox run here? Returns:

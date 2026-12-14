@@ -146,3 +146,15 @@ def test_quick_answer_after_chime_is_kept(fake_mic, monkeypatch):
     recorded = audio_in.record_audio(chime=True)
     # Everything from the chime start is kept: 0.4 s chime + 2 s speech + ~1.2 s quiet.
     assert 3.4 <= recorded.size / RATE <= 4.0
+
+
+
+def test_record_command_shows_what_was_heard(monkeypatch, capsys):
+    monkeypatch.setattr(audio_in, "record_audio", lambda **kwargs: "audio")
+    monkeypatch.setattr(audio_in, "transcribe", lambda audio: "Make it louder.")
+    assert audio_in.record_command() == "Make it louder."
+    assert "You: Make it louder." in capsys.readouterr().out
+
+    monkeypatch.setattr(audio_in, "transcribe", lambda audio: "")
+    audio_in.record_command()
+    assert "You: (nothing heard)" in capsys.readouterr().out

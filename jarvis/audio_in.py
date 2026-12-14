@@ -379,7 +379,9 @@ def record_command(debug: bool = False, chime: bool = False) -> str:
         audio = record_audio(debug=debug, chime=chime)
         start = time.perf_counter()
         text = transcribe(audio)
-        log.info("heard %r (%.2f s to transcribe)", text, time.perf_counter() - start)
+        log.info("You: %r (%.2f s to transcribe)", text, time.perf_counter() - start)
+        # Shown in the terminal too, so you can see exactly what Whisper heard.
+        print(f"You: {text}" if text else "You: (nothing heard)")
         return text
     except Exception:
         # Never crash. The caller sees "" and can say "Sorry sir, I didn't catch that."

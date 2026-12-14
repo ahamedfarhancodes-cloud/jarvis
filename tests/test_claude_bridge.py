@@ -73,6 +73,8 @@ def fake_claude(monkeypatch, tmp_path):
     monkeypatch.setattr(os_helper, "kill_process_tree", lambda process: process.kill())
     # The real check depends on this computer; tests choose it themselves.
     monkeypatch.setattr(os_helper, "claude_sandbox", lambda: "none")
+    # Windows ("none") has no sandbox at all; follows whatever a test sets above.
+    monkeypatch.setattr(os_helper, "claude_sandbox_exists", lambda: os_helper.claude_sandbox() != "none")
     # git init uses Popen too; pretend it ran (test_git_init runs the real one).
     monkeypatch.setattr(claude_bridge, "_git_init", lambda folder: (folder / ".git").mkdir())
     return tmp_path
@@ -320,7 +322,7 @@ def test_new_build(run_now, fake_claude):
     assert cwd == folder and prompt == "build a todo app"
     assert "-c" not in command                               # a new chat
     assert "acceptEdits" in command and "Bash(git *)" in command
-    assert run_now == ["Sir, the todo app build is done. I built a todo app in React. Run it with npm start."]
+    assert run_now == ["The todo app is done, sir. I built a todo app in React."]
     assert claude_bridge.build_status("sir").startswith("The todo app build finished after")
 
 
@@ -346,9 +348,10 @@ def test_follow_up_without_project():
 
 def test_blocked_command_is_reported(run_now):
     denial = {"tool_name": "Bash", "tool_input": {"command": "cargo build"}}
-    FakeProcess.outputs = [built("Done. Run cargo build.", [denial, denial])]
+    FakeProcess.outputs = [built("SPOKEN SUMMARY: Open the folder to see it.", [denial, denial])]
     claude_bridge.build_new("build a rust tool", "sir")
-    assert run_now[0].endswith("I wasn't allowed to run cargo build, so please run it yourself.")
+    assert run_now[0] == ("The rust tool is done, sir. Open the folder to see it. "
+                          "I wasn't allowed to run cargo build, so please run it yourself.")
 
 
 def test_many_blocked_commands():
@@ -553,8 +556,12 @@ def test_ask_prompt_explains_voice_mode():
     prompt = FakeProcess.launched[0][2]
     assert "voice question-and-answer mode" in prompt
     assert "can't open, create or change" in prompt
-    assert 'Say "in the project", then what to change, and I\'ll do it in build mode, sir.' in prompt
+    # No active project: point to "build", and never send ROUTE_TO_BUILD.
+    assert 'Say "build", then what you want, and I\'ll make it in build mode, sir.' in prompt
+    assert "reply with only: ROUTE_TO_BUILD" not in prompt
     assert "Never talk about permissions" in prompt
+    assert "Never say that you or Jarvis\n  can't control the computer" in prompt
+    assert "Try saying 'volume up', sir." in prompt
 
 
 def make_project(fake_claude, name="todo-list-website"):
@@ -568,7 +575,7 @@ def make_project(fake_claude, name="todo-list-website"):
 def test_rename_project(fake_claude):
     old = make_project(fake_claude)
     reply = claude_bridge.rename_project("my tasks", "sir")
-    assert reply == "Renamed to my tasks, sir. Claude will start a fresh chat for it, but all the files are there."
+    assert reply == "Renaming the project to my tasks, sir. If I misheard, say undo rename."
     new = fake_claude / "projects" / "my-tasks"
     assert not old.exists() and (new / "index.html").exists()
     assert state.read_state() == {"active_project": "my-tasks", "location": {"city": "Vellore"}}
@@ -718,3 +725,121 @@ def test_volume_and_brightness_are_never_project_changes(text, routes, fake_clau
     make_project(fake_claude)
     result = router.handle(text)
     assert not (isinstance(result, tuple) and result[0] == "build_follow_up")
+
+
+
+# ---------- second live test: build summaries ----------
+
+@pytest.mark.parametrize("result, spoken", [
+    # The SPOKEN SUMMARY line wins.
+    ("Lots of detail.\n\nSPOKEN SUMMARY: Open index.html to see it.", "Open index.html to see it."),
+    ("**SPOKEN SUMMARY:** Open index.html to see it.", "Open index.html to see it."),
+    # From the live log: links, commands, shortcuts and offers are never spoken.
+    ("To run it, open index.html in your browser, or run `python3 -m http.server` and go to "
+     "http://localhost:8000.", ""),
+    ("If you don't see it, refresh with Ctrl+Shift+R. Click the moon button to switch. "
+     "If you wanted something different, tell me and I'll change it.",
+     "Click the moon button to switch."),
+    ("SPOKEN SUMMARY: Run python3 app.py to start it.", ""),
+])
+def test_build_summary(result, spoken):
+    assert claude_bridge.build_summary(result) == spoken
+
+
+def test_build_prompt_forbids_links_commands_and_offers():
+    prompt = claude_bridge.BUILD_SYSTEM_PROMPT
+    for words in ["SPOKEN SUMMARY:", "no URLs", "no shell commands", "if you meant something else"]:
+        assert words in prompt
+
+
+def test_build_announcement_is_two_sentences(run_now):
+    FakeProcess.outputs = [built("Made it.\nSPOKEN SUMMARY: Open index.html to see it.")]
+    claude_bridge.build_new("build a todo list website", "sir")
+    assert run_now == ["The todo list website is done, sir. Open index.html to see it."]
+
+
+# ---------- undo rename ----------
+
+@pytest.fixture(autouse=True)
+def no_old_rename(monkeypatch):
+    monkeypatch.setattr(claude_bridge, "_last_rename", {"old": None, "new": None, "time": 0.0})
+
+
+def test_undo_rename_within_2_minutes(fake_claude):
+    make_project(fake_claude, "todo-app")
+    claude_bridge.rename_project("progress app", "sir")          # Whisper misheard
+    assert claude_bridge.undo_rename("sir") == "Undone. It's called todo app again, sir."
+    assert (fake_claude / "projects" / "todo-app" / "index.html").exists()
+    assert not (fake_claude / "projects" / "progress-app").exists()
+    assert state.read_state()["active_project"] == "todo-app"
+    assert claude_bridge.undo_rename("sir") == "There's no rename to undo, sir."   # only once
+
+
+def test_undo_rename_too_late(fake_claude):
+    make_project(fake_claude, "todo-app")
+    claude_bridge.rename_project("progress app", "sir")
+    claude_bridge._last_rename["time"] -= 121
+    assert claude_bridge.undo_rename("sir") == "There's no rename to undo, sir."
+    assert (fake_claude / "projects" / "progress-app").exists()
+
+
+# ---------- ask(): ROUTE_TO_BUILD and laptop control ----------
+
+def test_ask_routes_project_changes_to_build(fake_claude, monkeypatch):
+    make_project(fake_claude, "todo-list-website")
+    sent = []
+    monkeypatch.setattr(claude_bridge, "build_follow_up",
+                        lambda text, title: sent.append(text) or "Working on todo list website, sir.")
+    FakeProcess.outputs = [answer("ROUTE_TO_BUILD")]
+    reply = claude_bridge.ask("Could the done tasks look faded out?")
+    assert reply == "Working on todo list website, sir."
+    assert sent == ["Could the done tasks look faded out?"]     # the user's own words
+    prompt = FakeProcess.launched[0][2]
+    assert 'active project called "todo list website"' in prompt and "only: ROUTE_TO_BUILD" in prompt
+
+
+def test_ask_without_project_answers_normally(monkeypatch):
+    monkeypatch.setattr(claude_bridge, "build_follow_up", lambda *a: pytest.fail("no project: no build"))
+    FakeProcess.outputs = [answer("Canberra is the capital, sir.")]
+    assert claude_bridge.ask("What's the capital of Australia?") == "Canberra is the capital, sir."
+    FakeProcess.outputs = [answer("ROUTE_TO_BUILD")]                 # shouldn't happen, but safe
+    assert claude_bridge.ask("make it blue") == "Say build, then what you want, sir."
+
+
+# ---------- skipping the sandbox check ----------
+
+def test_sandbox_off_skips_the_check(run_now, monkeypatch, fake_claude):
+    monkeypatch.setattr(os_helper, "claude_sandbox_exists", lambda: True)          # Ubuntu
+    monkeypatch.setattr(os_helper, "claude_sandbox", lambda: pytest.fail("check must not run"))
+    monkeypatch.setattr(claude_bridge, "load_config",
+                        lambda: {"user_title": "sir", "projects_dir": fake_claude / "projects",
+                                 "build_sandbox": False})
+    FakeProcess.outputs = [built("Done.")]
+    assert claude_bridge.build_new("build a todo app", "sir").startswith("On it")
+
+
+# ---------- routing: volume, brightness, undo rename ----------
+
+@pytest.mark.parametrize("text, action", [
+    ("Make it louder.", "volume_up"), ("Make it a bit louder", "volume_up"),
+    ("Turn it up.", "volume_up"), ("Turn up the volume.", "volume_up"),
+    ("Increase the volume.", "volume_up"), ("Turn the sound up", "volume_up"),
+    ("Make it quieter.", "volume_down"), ("Make it softer", "volume_down"),
+    ("Turn it down.", "volume_down"), ("Turn down the volume", "volume_down"),
+    ("Decrease the volume.", "volume_down"),
+    ("Make it brighter.", "brightness_up"), ("Make the screen brighter", "brightness_up"),
+    ("Turn up the brightness.", "brightness_up"),
+    ("Make it dimmer.", "brightness_down"), ("Turn down the brightness", "brightness_down"),
+])
+def test_volume_and_brightness_phrases_are_local(text, action, routes, fake_claude, monkeypatch):
+    from jarvis.skills import system
+    make_project(fake_claude)                    # even with a project, these are device commands
+    monkeypatch.setattr(system, action, lambda title: action)
+    assert router.handle(text) == action
+
+
+@pytest.mark.parametrize("text", ["Undo rename.", "Undo the rename", "Rename it back.",
+                                  "Undo that rename"])
+def test_undo_rename_phrases(text, monkeypatch):
+    monkeypatch.setattr(claude_bridge, "undo_rename", lambda title: "undo")
+    assert router.handle(text) == "undo"
