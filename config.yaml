@@ -1,0 +1,12 @@
+# Jarvis settings. "~" means your home folder on both Ubuntu and Windows.
+
+user_title: "sir"              # how Jarvis addresses you
+wake_threshold: 0.5            # 0..1, higher = fewer false wake-ups but harder to trigger
+whisper_model: "base.en"       # faster-whisper model (tiny.en, base.en, small.en, ...)
+voice: "en-GB-RyanNeural"      # edge-tts voice
+
+projects_dir: "~/JarvisProjects"     # build mode may only write here
+research_dir: "~/Jarvis/research"    # saved research reports
+notes_file: "~/Jarvis/notes.md"      # "take a note" goes here
+
+location_override: null        # e.g. "Chennai" for weather/news; null = auto-detect

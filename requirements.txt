@@ -1,0 +1,21 @@
+# --- Wake word ---
+openwakeword        # "hey jarvis" detection
+onnxruntime         # runs openwakeword's .onnx models
+
+# --- Microphone + speech to text ---
+sounddevice         # reads audio from the microphone (works on Ubuntu and Windows)
+numpy               # audio arrives as number arrays
+faster-whisper      # speech to text
+
+# --- Voice output ---
+edge-tts            # natural online voice (en-GB-RyanNeural)
+pyttsx3             # offline fallback voice
+pygame-ce           # plays audio and lets us stop it mid-sentence (imported as "pygame")
+
+# --- Config, news, misc ---
+PyYAML              # reads config.yaml
+requests            # simple web requests
+feedparser          # reads RSS news feeds
+
+# --- Testing ---
+pytest
