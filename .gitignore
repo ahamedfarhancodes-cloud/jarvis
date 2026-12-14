@@ -6,6 +6,3 @@ __pycache__/
 
 # Personal settings (see config.local.example.yaml)
 config.local.yaml
-
-# Personal shortcuts (see shortcuts.example.yaml)
-shortcuts.yaml
