@@ -152,3 +152,4 @@ Common problems:
 - Tests: `.venv/bin/python -m pytest` (they never touch your real files in `~/Jarvis`).
 - Check that every package imports: `.venv/bin/python scripts/check_imports.py`.
 - Project rules for Claude Code sessions are in `CLAUDE.md`.
+<img width="899" height="1599" alt="WhatsApp Image 2026-12-27 at 3 34 38 PM" src="https://github.com/user-attachments/assets/1a25d51b-74db-443f-b6c8-8593f4eaede6" />
